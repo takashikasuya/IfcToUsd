@@ -1,9 +1,8 @@
 name: CI
 
+# 開発中は Actions のクォータを節約するため手動実行のみ。検証はローカル（claude-codex-loop の検証コマンド）で行う。
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
