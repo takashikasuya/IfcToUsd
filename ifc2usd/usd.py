@@ -155,12 +155,14 @@ def build_stage(
     y_up: bool = False,
     scope_ids: set | None = None,
     scope_record: dict | None = None,
+    physics=None,
 ) -> None:
     """geometries / materials から USD ステージを構築し、ファイルへ書き出す。
 
     ``scope_ids`` を渡すと、空間の階層は保ったまま、その集合に入る要素だけを置く。部品だけが範囲に
     入る集約の親は、階層を保つための空のグループとして置く。``scope_record`` はルートの
-    customData ``ifcScope`` に残す。
+    customData ``ifcScope`` に残す。``physics``（``physics.PhysicsRoles``）を渡すと役割表どおりに
+    USD Physics を書き、customData ``physicsRoles`` に記録を残す。
     """
     stage = Usd.Stage.CreateInMemory()
     # IfcOpenShell はジオメトリを常にメートルへ正規化して返すため 1.0 が正しい
@@ -184,9 +186,12 @@ def build_stage(
         model_root.SetCustomDataByKey("ifcScope", scope_record)
 
     placed: set[str] = set()
+    mesh_paths: dict[str, str] = {}
 
     def place(props, path):
         placed.add(props["GlobalId"])
+        if props["GlobalId"] in geometries:
+            mesh_paths[props["GlobalId"]] = f"{path}/{MESH_PRIM_NAME}"
         return append_prim(stage, props, path, geometries, material_prims)
 
     def in_scope(entity) -> bool:
@@ -230,6 +235,12 @@ def build_stage(
             len(unplaced),
             ", ".join(unplaced[:10]) + (" ..." if len(unplaced) > 10 else ""),
         )
+
+    if physics is not None:
+        from .physics import apply_physics
+
+        model_root.SetCustomDataByKey("physicsRoles", physics.record)
+        apply_physics(stage, physics, mesh_paths, y_up)
 
     stage.Export(output_path)
 
