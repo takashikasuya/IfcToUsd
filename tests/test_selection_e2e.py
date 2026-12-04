@@ -76,8 +76,25 @@ def _click_center_of(page, guid):
             window.ifc2usdViewer.fitCameraToBox(box, {{ paddingFactor: 1.5 }});
         }}
     """)
+    # 固定フレーム数ではなく条件を待つ: カメラ位置が連続する描画フレームで
+    # 変化しなくなり(ダンピング収束)、かつキャンバスが有効サイズを持つまで。
     page.evaluate(
-        "() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
+        """() => new Promise((resolve, reject) => {
+            const v = window.ifc2usdViewer;
+            const canvas = document.querySelector('#viewport canvas');
+            let last = null, stable = 0;
+            const t0 = performance.now();
+            const tick = () => {
+                const p = v.camera.position;
+                const key = `${p.x},${p.y},${p.z}`;
+                stable = key === last ? stable + 1 : 0;
+                last = key;
+                if (stable >= 2 && canvas.clientWidth > 0 && canvas.clientHeight > 0) return resolve();
+                if (performance.now() - t0 > 10000) return reject(new Error('camera did not settle'));
+                requestAnimationFrame(tick);
+            };
+            requestAnimationFrame(tick);
+        })"""
     )
     viewport_box = page.locator("#viewport").bounding_box()
     cx = viewport_box["x"] + viewport_box["width"] / 2

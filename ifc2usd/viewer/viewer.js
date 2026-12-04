@@ -1782,6 +1782,11 @@ function _guidAtClientPosition(clientX, clientY) {
   pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
   pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
 
+  // matrixWorldはrender()時にしか更新されない。直前のカメラ移動/モデル追加から
+  // 描画フレームが挟まらないうちにクリックされても(高負荷時など)古い行列で
+  // 判定しないよう、レイキャスト前に明示的に更新する。
+  scene.updateMatrixWorld(true);
+  camera.updateMatrixWorld(true);
   raycaster.setFromCamera(pointerNdc, camera);
   // 既知の制約（Issue #18時点で未対応、意図的に据え置き）: three.jsのRaycasterは
   // renderer.clippingPlanesを考慮しないため、断面クリップで視覚的に隠れている
