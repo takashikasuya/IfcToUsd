@@ -37,6 +37,7 @@ from .serve import build_serve_directory, make_server
 from .space_heatmap import build_space_voxel_json
 from .twin import TwinClient, build_twin_json
 from .twin_proxy import TwinProxy, load_twin_config
+from .physics import load_physics_roles, validate_against_ifc
 from .scope import ConvertScope, resolve_scope
 from .usd import build_stage, elements_from_stage
 from .voxel import (
@@ -53,15 +54,23 @@ _USD_EXTENSIONS = (".usd", ".usda", ".usdc")
 
 
 def convert(
-    ifc_path: Path, output_path: Path, y_up: bool = False, scope: ConvertScope | None = None
+    ifc_path: Path,
+    output_path: Path,
+    y_up: bool = False,
+    scope: ConvertScope | None = None,
+    physics_roles: Path | None = None,
 ) -> Path:
     """IFC ファイルを構造化された USD ステージへ変換して書き出す。
 
     ``scope`` を渡すと、その階・要素だけを出力する（空間の階層は保つ。``ifc2usd.scope``）。
     見つからない GlobalId などの不正な範囲は ValueError。
+    ``physics_roles`` に IMS の physics-roles-v1 JSON を渡すと USD Physics を書く（不正は ValueError）。
     """
+    physics = load_physics_roles(physics_roles) if physics_roles is not None else None
     logger.info("Opening IFC: %s", ifc_path)
     ifc_file = ifcopenshell.open(str(ifc_path))
+    if physics is not None:
+        validate_against_ifc(physics, ifc_file)
     scope_ids = resolve_scope(ifc_file, scope) if scope is not None else None
     if scope_ids is not None:
         logger.info("Scope %s: %d elements", scope.record(), len(scope_ids))
@@ -89,6 +98,7 @@ def convert(
         y_up=y_up,
         scope_ids=scope_ids,
         scope_record=scope.record() if scope is not None else None,
+        physics=physics,
     )
     logger.info("Wrote USD: %s", output_path)
     return output_path
@@ -115,6 +125,11 @@ def _add_convert_arguments(parser: argparse.ArgumentParser) -> None:
         "--global-ids", type=Path, metavar="FILE",
         help="Only output the elements listed in FILE (one GlobalId per line; blank lines and "
         "lines starting with # are ignored) and their aggregated parts",
+    )
+    parser.add_argument(
+        "--physics-roles", type=Path, metavar="FILE",
+        help="IMS physics-roles-v1 JSON: write USD Physics (static colliders on the mesh prims of "
+        "role=static elements, physics materials, /PhysicsScene)",
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging")
 
@@ -155,7 +170,9 @@ def _run_convert(args: argparse.Namespace, parser: argparse.ArgumentParser) -> i
 
     output_path = args.output or _default_output(args.ifc_path)
     try:
-        convert(args.ifc_path, output_path, y_up=args.y_up, scope=scope)
+        convert(
+            args.ifc_path, output_path, y_up=args.y_up, scope=scope, physics_roles=args.physics_roles
+        )
     except ValueError as exc:
         # 範囲の誤り（見つからない GlobalId など）は使い方の誤りとして終了コード 2
         parser.error(str(exc))
