@@ -62,7 +62,8 @@ def create_materials(stage, materials: dict) -> dict:
     roughness = 1.0
     material_prims: dict = {}
 
-    for name, spec in materials.items():
+    # 並列ジオメトリ取得で挿入順が変わるため、名前順に書き出して出力を決定的にする
+    for name, spec in sorted(materials.items()):
         diffuse, transparency = spec
         path = Sdf.Path(f"/Materials/{name}")
         mat = UsdShade.Material.Define(stage, path)
