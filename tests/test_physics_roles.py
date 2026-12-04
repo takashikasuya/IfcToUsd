@@ -142,6 +142,9 @@ def test_element_without_mesh_in_scope_is_ignored(tmp_path, roles_file, names):
     assert not any(p.HasAPI(UsdPhysics.CollisionAPI) for p in stage.Traverse())
 
 
+_MAT = {"staticFriction": 0.5, "dynamicFriction": 0.4, "restitution": 0.0}
+
+
 def _bad_files(tmp_path, names):
     good = _guid(names[0])
 
@@ -152,6 +155,11 @@ def _bad_files(tmp_path, names):
         p.write_text(json.dumps(base))
         return p
 
+    # 1e400 は JSON としては正しいが、Python では inf になる
+    (tmp_path / "inf.json").write_text(
+        '{"format": "physics-roles-v1", "elements": [{"globalId": "%s", "role": "static", '
+        '"material": {"staticFriction": 0.5, "dynamicFriction": 0.4, "restitution": 1e400}}]}' % good
+    )
     broken = tmp_path / "broken.json"
     broken.write_text("{not json")
     return {
@@ -159,13 +167,17 @@ def _bad_files(tmp_path, names):
         "unknown-role": doc(elements=[{"globalId": good, "role": "dynamic"}]),
         "unknown-approx": doc(elements=[{"globalId": good, "role": "static", "approximation": "sphere"}]),
         "format": doc(format="physics-roles-v2"),
+        "negative-friction": doc(elements=[{"globalId": good, "role": "static", "material": dict(_MAT, staticFriction=-0.1)}]),
+        "infinite-restitution": tmp_path / "inf.json",
         "broken": broken,
         "missing": tmp_path / "nope.json",
     }
 
 
 @pytest.mark.parametrize(
-    "case", ["unknown-guid", "unknown-role", "unknown-approx", "format", "broken", "missing"]
+    "case",
+    ["unknown-guid", "unknown-role", "unknown-approx", "format", "negative-friction", "infinite-restitution",
+     "broken", "missing"],
 )
 def test_invalid_input_exits_with_2(tmp_path, names, case):
     path = _bad_files(tmp_path, names)[case]

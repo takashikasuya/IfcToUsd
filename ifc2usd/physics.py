@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,9 +41,13 @@ class PhysicsRoles:
 
 
 def _number(value, what: str) -> float:
+    """摩擦・反発係数。IMS の physics-roles-v1 と同じく、有限で 0 以上の数だけを受ける。"""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"physics-roles: {what} must be a number")
-    return float(value)
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        raise ValueError(f"physics-roles: {what} must be a finite number >= 0")
+    return number
 
 
 def load_physics_roles(path: Path) -> PhysicsRoles:
