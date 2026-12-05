@@ -364,3 +364,64 @@ def test_joint_names_do_not_collide_for_dollar_and_underscore():
 
     assert _joint_name("0abcdefghijklmnopqrst$") != _joint_name("0abcdefghijklmnopqrst_")
     assert _joint_name("a_D") != _joint_name("a$")
+
+
+@pytest.mark.parametrize("y_up,origin,axis,top", [
+    # 扉 Left のメッシュは x 1..2、y 1..1.05、z 0..2（Z-up）。蝶番は x=1, y=1 の縦の縁
+    (False, (1.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 1.0, 2.0)),
+    # --y-up は (x, y, z) → (x, z, -y)
+    (True, (1.0, 0.0, -1.0), (0.0, 1.0, 0.0), (1.0, 2.0, -1.0)),
+])
+def test_hinge_axis_matches_mesh_edge_hand_computed(tmp_path, y_up, origin, axis, top):
+    """手計算の値と、メッシュの縁（ワールドの bbox）の両方に軸が一致する。"""
+    ifc, ids = _setup(tmp_path)
+    roles = _roles(tmp_path / "r.json", [
+        _door(ids["Left"], _revolute([1.0, 1.0, 0.0], [0, 0, 1], [0, 1, 0])),
+    ])
+    out = tmp_path / "o.usda"
+    convert(ifc, out, y_up=y_up, physics_roles=roles)
+    stage = Usd.Stage.Open(str(out))
+    j = UsdPhysics.Joint(_joint(stage, ids["Left"]))
+    p0, x0 = _world_frame0(j)
+    assert _close(p0, origin) and _close(x0, axis)
+    body = stage.GetPrimAtPath(j.GetBody1Rel().GetTargets()[0])
+    rng = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default"]).ComputeWorldBound(body).ComputeAlignedRange()
+    corners = [Gf.Vec3d(*(rng.GetMin()[i] if b >> i & 1 == 0 else rng.GetMax()[i] for i in range(3)))
+               for b in range(8)]
+    # 軸の原点と、軸に沿って扉の高さ 2m 進んだ点が、どちらもメッシュの bbox の角
+    assert any(_close(p0, c) for c in corners)
+    assert any(_close(top, c) for c in corners)
+    assert _close(Gf.Vec3d(*top) - p0, Gf.Vec3d(*axis) * 2.0)
+
+
+def test_articulated_mesh_defaults_to_convex_hull(tmp_path):
+    """動く剛体は三角形メッシュ（none）を持てないので、既定の近似は convexHull。"""
+    ifc, ids = _setup(tmp_path)
+    roles = _roles(tmp_path / "r.json", [
+        _door(ids["Left"], _revolute([1.0, 1.0, 0.0], [0, 0, 1], [0, 1, 0])),
+        dict(_door(ids["Right"], _revolute([4.0, 1.0, 0.0], [0, 0, -1], [0, 1, 0])),
+             approximation="convexDecomposition"),
+        {"globalId": ids["Frame"], "role": "static"},
+    ])
+    out = tmp_path / "o.usda"
+    convert(ifc, out, physics_roles=roles)
+    stage = Usd.Stage.Open(str(out))
+
+    def mesh(gid):
+        return next(p for p in stage.Traverse() if p.GetCustomDataByKey("GUID") == gid).GetChild("mesh")
+
+    left, right, frame = mesh(ids["Left"]), mesh(ids["Right"]), mesh(ids["Frame"])
+    assert left.HasAPI(UsdPhysics.RigidBodyAPI)
+    assert UsdPhysics.MeshCollisionAPI(left).GetApproximationAttr().Get() == "convexHull"
+    assert UsdPhysics.MeshCollisionAPI(right).GetApproximationAttr().Get() == "convexDecomposition"
+    # 静的な衝突体は従来どおり近似を書かない（既定の none = 三角形メッシュ）
+    assert not UsdPhysics.MeshCollisionAPI(frame).GetApproximationAttr().HasAuthoredValue()
+    assert not frame.HasAPI(UsdPhysics.RigidBodyAPI)
+
+
+def test_articulated_with_approximation_none_rejected(tmp_path):
+    _, ids = _setup(tmp_path)
+    el = _door(ids["Left"], _revolute([1.0, 1.0, 0.0], [0, 0, 1], [0, 1, 0]))
+    el["approximation"] = "none"
+    with pytest.raises(ValueError, match="cannot use approximation 'none'"):
+        load_physics_roles(_roles(tmp_path / "r.json", [el]))

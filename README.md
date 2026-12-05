@@ -142,7 +142,11 @@ IMS の `physics-roles-v1`（plugin version 3 まで）を読み、`role` どお
 
 - `static`: 要素の `mesh` prim に `CollisionAPI` / `MeshCollisionAPI`（剛体は付けない）。
 - `articulated`（`IfcDoor` のみ。それ以外は `ValueError`）: 扉本体の `mesh` prim に `RigidBodyAPI` と
-  `CollisionAPI` を付け、`/PhysicsJoints/joint_<GlobalId>` に関節を 1 つ書く。`joint` が無い、
+  `CollisionAPI` を付け、`/PhysicsJoints/joint_<GlobalId>` に関節を 1 つ書く（prim 名に使えない文字は
+  単射に符号化する：英数字はそのまま、`_` → `__`、`$` → `_D`、その他 → `_Xhh`。元の GlobalId は
+  `customData.ifcGlobalId`）。衝突の近似は、`approximation` が無ければ `convexHull`（動く剛体は
+  三角形メッシュの衝突を持てないため）。`convexHull` / `convexDecomposition` の指定はそのまま使い、
+  `none` は理由付きの `ValueError`。`joint` が無い、
   未知の `type` / `state` / `unit`、要素数が 3 でない座標、有限でない数、`lower > upper` は理由付きの
   `ValueError`（CLI では終了コード 2）。`joint` を持たない古い形式もそのまま読める。
 - 部品（`parent` を持つ要素、`joint: null`）は**衝突から外す**（剛体にも衝突体にもしない）。
@@ -161,6 +165,8 @@ IMS の `physics-roles-v1`（plugin version 3 まで）を読み、`role` どお
 
 `state: needs-review` の関節も書き出す。使ってよいかは `customData.state` を見て利用側（BWS の
 世界検証）が決める。
+
+### `voxelize` — ボクセル化
 
 変換済みのUSD（推奨）またはIFCを直接、メッシュの占有ボクセルへ変換する。
 複数の `--size` を指定するとLOD（詳細度）ごとのボクセルデータになる。

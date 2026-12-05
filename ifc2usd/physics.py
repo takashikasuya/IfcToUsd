@@ -26,6 +26,8 @@ JOINT_STATES = ("needs-review", "confirmed")
 JOINT_UNITS = {"revolute": "deg", "prismatic": "model"}
 JOINTS_PATH = "/PhysicsJoints"
 APPROXIMATIONS = ("convexHull", "convexDecomposition", "none")
+# 動く剛体（扉）は三角形メッシュ（none）の衝突を持てない（PhysX など）。既定は凸包にする
+ARTICULATED_APPROXIMATION = "convexHull"
 GRAVITY = 9.81
 SCENE_PATH = "/PhysicsScene"
 MATERIALS_PATH = "/PhysicsMaterials"
@@ -192,6 +194,11 @@ def load_physics_roles(path: Path) -> PhysicsRoles:
         joint = item.get("joint")
         if role == "articulated" and joint is None:
             raise ValueError(f"physics-roles: articulated element {gid} needs a joint")
+        if role == "articulated" and approx == "none":
+            raise ValueError(
+                f"physics-roles: articulated element {gid} cannot use approximation 'none' "
+                f"(a dynamic rigid body needs convexHull or convexDecomposition)"
+            )
         if role == "articulated" and parent is not None:
             raise ValueError(f"physics-roles: articulated element {gid} must not have a parent")
         if joint is not None and parent is not None:
@@ -261,8 +268,11 @@ def apply_physics(stage, roles: PhysicsRoles, mesh_paths: dict, y_up: bool) -> N
             articulated.append((el, mesh_prim))
         UsdPhysics.CollisionAPI.Apply(mesh_prim)
         mesh_col = UsdPhysics.MeshCollisionAPI.Apply(mesh_prim)
-        if el.approximation is not None:
-            mesh_col.CreateApproximationAttr(el.approximation)
+        approximation = el.approximation
+        if el.role == "articulated" and approximation is None:
+            approximation = ARTICULATED_APPROXIMATION
+        if approximation is not None:
+            mesh_col.CreateApproximationAttr(approximation)
         applied += 1
 
         if el.material is not None:
