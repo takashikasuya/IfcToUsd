@@ -232,6 +232,8 @@ def apply_physics(stage, roles: PhysicsRoles, mesh_paths: dict, y_up: bool) -> N
     for el in sorted(roles.elements, key=lambda e: e.global_id):
         if el.role not in ("static", "articulated"):
             continue
+        if el.parent is not None:
+            continue  # 扉の部品は衝突から外す（README 参照）
         path = mesh_paths.get(el.global_id)
         if path is None:
             skipped += 1
@@ -272,7 +274,11 @@ def apply_physics(stage, roles: PhysicsRoles, mesh_paths: dict, y_up: bool) -> N
 
 
 def _joint_name(global_id: str) -> str:
-    return "joint_" + "".join(c if c.isalnum() else "_" for c in global_id)
+    # 単射な符号化: '_' -> "__"、'$' -> "_D"（'$' と '_' が同じ prim 名に潰れない）
+    return "joint_" + "".join(
+        c if c.isalnum() else "__" if c == "_" else "_D" if c == "$" else "_X%02x" % ord(c)
+        for c in global_id
+    )
 
 
 def _write_joint(stage, el: PhysicsElement, body, cache, meters_per_unit: float) -> None:

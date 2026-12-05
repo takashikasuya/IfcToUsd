@@ -226,3 +226,25 @@ def test_articulated_requires_door_and_joint(tmp_path):
     nojoint = _roles(tmp_path / "n.json", [{"globalId": ids["Left"], "role": "articulated"}])
     with pytest.raises(ValueError, match="needs a joint"):
         load_physics_roles(nojoint)
+
+
+def test_static_part_with_parent_gets_no_collision(tmp_path):
+    ifc, ids = _setup(tmp_path)
+    roles = _roles(tmp_path / "r.json", [
+        _door(ids["Left"], _revolute([1.0, 1.0, 0.0], [0, 0, 1], [0, 1, 0])),
+        {"globalId": ids["Frame"], "role": "static", "parent": ids["Left"], "joint": None},
+    ])
+    out = tmp_path / "o.usda"
+    convert(ifc, out, physics_roles=roles)
+    stage = Usd.Stage.Open(str(out))
+    frame = next(p for p in stage.Traverse() if p.GetCustomDataByKey("GUID") == ids["Frame"])
+    for prim in [frame, *frame.GetChildren()]:
+        assert not prim.HasAPI(UsdPhysics.CollisionAPI)
+        assert not prim.HasAPI(UsdPhysics.RigidBodyAPI)
+
+
+def test_joint_names_do_not_collide_for_dollar_and_underscore():
+    from ifc2usd.physics import _joint_name
+
+    assert _joint_name("0abcdefghijklmnopqrst$") != _joint_name("0abcdefghijklmnopqrst_")
+    assert _joint_name("a_D") != _joint_name("a$")
