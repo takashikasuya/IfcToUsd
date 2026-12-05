@@ -157,7 +157,7 @@ IMS の `physics-roles-v1`（plugin version 3 まで）を読み、`role` どお
 | 単位 | 座標は IFC の長さ単位 × `lengthUnitScale`（m）÷ stage の `metersPerUnit`。`--y-up` は `/IFC_Model` の回転をそのまま通すので、メッシュと軸がずれない |
 | 軸 | `physics:axis = "X"`。`localRot0/localRot1` で関節の X 軸を `axis.direction`（直動は `direction`）に合わせる。`localPos0` は世界での軸の原点、`localPos1` は `body1` のローカル。直動は原点を持たないので世界の原点に置く |
 | 上下限 | 回転は度のまま。直動は stage の長さ単位へ換算（`lengthUnitScale` / `metersPerUnit`）。角度は軸まわりの右手系で、正の角度が `opensToward` 側に開く |
-| `customData` | `state`（`needs-review` / `confirmed`）、`assumptionId`（無ければ空文字）、`operationType`、`passability`、`ifcGlobalId`、回転は `opensToward`（stage のワールド向き） |
+| `customData` | `state`（`needs-review` / `confirmed`）、`assumptionId`（無ければ空文字）、`operationType`、`passability`（`articulated` では `blocked`/`passable` が必須。欠落・null は ValueError）、`ifcGlobalId`、回転は `opensToward`（stage のワールド向き） |
 
 `state: needs-review` の関節も書き出す。使ってよいかは `customData.state` を見て利用側（BWS の
 世界検証）が決める。

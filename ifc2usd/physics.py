@@ -181,6 +181,11 @@ def load_physics_roles(path: Path) -> PhysicsRoles:
         passability = item.get("passability")
         if passability is not None and passability not in PASSABILITY:
             raise ValueError(f"physics-roles: unknown passability {passability!r} for {gid}")
+        if role == "articulated" and passability is None:
+            raise ValueError(
+                f"physics-roles: articulated element {gid} needs passability "
+                f"({'/'.join(sorted(PASSABILITY))})"
+            )
         parent = item.get("parent")
         if parent is not None and not isinstance(parent, str):
             raise ValueError(f"physics-roles: parent of {gid} must be a string GlobalId")
@@ -320,7 +325,10 @@ def _write_joint(stage, el: PhysicsElement, body, cache, meters_per_unit: float)
         usd_joint.CreateUpperLimitAttr(joint.upper * k)
 
     # 方向ベクトルは回転のみ、点は平行移動も受ける
-    direction_world = root_xf.TransformDir(Gf.Vec3d(*joint.direction)).GetNormalized()
+    # 最大成分で割ってから正規化する（有限だが巨大な値で二乗和が溢れて軸が狂うのを防ぐ）
+    raw_dir = Gf.Vec3d(*joint.direction)
+    raw_dir /= max(abs(c) for c in joint.direction)
+    direction_world = root_xf.TransformDir(raw_dir).GetNormalized()
     origin_world = root_xf.Transform(origin_model)
     frame0 = Gf.Matrix4d(1.0)
     frame0.SetRotateOnly(Gf.Rotation(Gf.Vec3d(1.0, 0.0, 0.0), direction_world))
@@ -342,5 +350,6 @@ def _write_joint(stage, el: PhysicsElement, body, cache, meters_per_unit: float)
     prim.SetCustomDataByKey("assumptionId", joint.assumption_id or "")
     prim.SetCustomDataByKey("ifcGlobalId", el.global_id)
     if joint.opens_toward is not None:
-        opens = root_xf.TransformDir(Gf.Vec3d(*joint.opens_toward)).GetNormalized()
+        peak = max(abs(c) for c in joint.opens_toward) or 1.0
+        opens = root_xf.TransformDir(Gf.Vec3d(*joint.opens_toward) / peak).GetNormalized()
         prim.SetCustomDataByKey("opensToward", Gf.Vec3d(opens))

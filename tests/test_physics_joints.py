@@ -196,6 +196,82 @@ def test_no_articulated_writes_no_joints_and_is_deterministic(tmp_path):
     assert load_physics_roles(old).elements[0].joint is None
 
 
+def test_new_format_fields_do_not_change_output_without_articulated(tmp_path):
+    """joint/passability/parent を足しても、articulated が無ければ出力は旧形式と同一。"""
+    model = ifcopenshell.open(str(FIXTURE))
+    a, b = sorted(e.GlobalId for e in model.by_type("IfcWall"))[:2]
+    old = _roles(tmp_path / "old.json", [
+        {"globalId": a, "role": "static", "approximation": "convexHull"},
+        {"globalId": b, "role": "ignore"},
+    ])
+    new = _roles(tmp_path / "new.json", [
+        {"globalId": a, "role": "static", "approximation": "convexHull",
+         "passability": "blocked", "joint": None},
+        {"globalId": b, "role": "ignore", "passability": "passable", "parent": None, "joint": None},
+    ])
+    o, n = tmp_path / "o.usda", tmp_path / "n.usda"
+    convert(FIXTURE, o, physics_roles=old)
+    convert(FIXTURE, n, physics_roles=new)
+    # 役割表ファイル自体の sha256（ルートの customData）だけは入力が違うので除いて比べる
+    def body(p):
+        return [ln for ln in p.read_text().splitlines() if "sha256" not in ln.lower()]
+
+    assert body(o) == body(n)
+    assert "PhysicsJoints" not in n.read_text()
+
+
+def test_double_door_two_leaves_mirror_hinges(tmp_path):
+    """両開き: 左右の羽根が反対側の縁を軸に、同じ側（+Y）へ開く。"""
+    ifc, ids = _setup(tmp_path)
+    roles = _roles(tmp_path / "r.json", [
+        _door(ids["Left"], _revolute([1.0, 1.0, 0.0], [0, 0, 1], [0, 1, 0], 0, 90)),
+        _door(ids["Right"], _revolute([4.0, 1.0, 0.0], [0, 0, -1], [0, 1, 0], 0, 90)),
+    ])
+    out = tmp_path / "o.usda"
+    convert(ifc, out, physics_roles=roles)
+    stage = Usd.Stage.Open(str(out))
+    frames = []
+    for n in ("Left", "Right"):
+        prim = _joint(stage, ids[n])
+        j = UsdPhysics.Joint(prim)
+        body = stage.GetPrimAtPath(j.GetBody1Rel().GetTargets()[0])
+        assert body.GetParent().GetCustomDataByKey("GUID") == ids[n]
+        p0, x0 = _world_frame0(j)
+        p1, x1 = _frame1_world(j, body)
+        assert _close(p0, p1) and _close(x0, x1)
+        frames.append((p0, x0))
+    root = UsdGeom.Xformable(stage.GetDefaultPrim()).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+    assert _close(frames[0][0], root.Transform(Gf.Vec3d(1, 1, 0)))
+    assert _close(frames[1][0], root.Transform(Gf.Vec3d(4, 1, 0)))
+    assert _close(frames[0][1], [-c for c in frames[1][1]])  # 軸は逆向き
+
+
+def test_huge_finite_direction_does_not_overflow(tmp_path):
+    ifc, ids = _setup(tmp_path)
+    roles = _roles(tmp_path / "r.json", [
+        _door(ids["Left"], _revolute([1.0, 1.0, 0.0], [1e308, 1e308, 0], [0, 1, 0])),
+    ])
+    out = tmp_path / "o.usda"
+    convert(ifc, out, physics_roles=roles)
+    stage = Usd.Stage.Open(str(out))
+    root = UsdGeom.Xformable(stage.GetDefaultPrim()).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+    _, x0 = _world_frame0(UsdPhysics.Joint(_joint(stage, ids["Left"])))
+    assert _close(x0, root.TransformDir(Gf.Vec3d(1, 1, 0)).GetNormalized())
+
+
+@pytest.mark.parametrize("passability", [None, "sometimes"])
+def test_articulated_requires_valid_passability(tmp_path, passability):
+    j = _revolute([1.0, 1.0, 0.0], [0, 0, 1], [0, 1, 0])
+    el = {"globalId": "g", "role": "articulated", "joint": j}
+    if passability is not None:
+        el["passability"] = passability
+    with pytest.raises(ValueError, match="passability"):
+        load_physics_roles(_roles(tmp_path / "r.json", [el]))
+    el["passability"] = None
+    with pytest.raises(ValueError, match="needs passability"):
+        load_physics_roles(_roles(tmp_path / "r2.json", [el]))
+
+
 def _bad(tmp_path, ids, mutate):
     joint = _revolute([1.0, 1.0, 0.0], [0, 0, 1], [0, 1, 0])
     mutate(joint)
@@ -223,7 +299,8 @@ def test_articulated_requires_door_and_joint(tmp_path):
     roles = _roles(tmp_path / "r.json", [_door(ids["Frame"], _prismatic([1, 0, 0], 1.0))])
     with pytest.raises(ValueError, match="only valid for IfcDoor"):
         convert(ifc, tmp_path / "o.usda", physics_roles=roles)
-    nojoint = _roles(tmp_path / "n.json", [{"globalId": ids["Left"], "role": "articulated"}])
+    nojoint = _roles(tmp_path / "n.json", [
+        {"globalId": ids["Left"], "role": "articulated", "passability": "passable"}])
     with pytest.raises(ValueError, match="needs a joint"):
         load_physics_roles(nojoint)
 
