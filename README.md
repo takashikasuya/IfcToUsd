@@ -134,7 +134,33 @@ uv run ifc2usd convert files/ToyodaLab.ifc -o output/2f.usdc --storey 2O2Fr$t4X7
 uv run ifc2usd convert files/ToyodaLab.ifc -o output/selected.usdc --global-ids selected.txt
 ```
 
-### `voxelize` — ボクセル化
+#### `--physics-roles FILE` — USD Physics（衝突体と扉の関節）
+
+IMS の `physics-roles-v1`（plugin version 3 まで）を読み、`role` どおりに USD Physics を書く。
+クラス名からの推測はしない。表に無い要素には何も付けない。`articulated` が無い入力では、出力は
+これまでとバイト単位で同一（`/PhysicsJoints` も作らない）。
+
+- `static`: 要素の `mesh` prim に `CollisionAPI` / `MeshCollisionAPI`（剛体は付けない）。
+- `articulated`（`IfcDoor` のみ。それ以外は `ValueError`）: 扉本体の `mesh` prim に `RigidBodyAPI` と
+  `CollisionAPI` を付け、`/PhysicsJoints/joint_<GlobalId>` に関節を 1 つ書く。`joint` が無い、
+  未知の `type` / `state` / `unit`、要素数が 3 でない座標、有限でない数、`lower > upper` は理由付きの
+  `ValueError`（CLI では終了コード 2）。`joint` を持たない古い形式もそのまま読める。
+- 部品（`parent` を持つ要素、`joint: null`）は**衝突から外す**（剛体にも衝突体にもしない）。
+  扉本体の mesh だけが動く剛体で、部品を同じ剛体にまとめる（prim の再配置）ことはしない。
+
+関節の書き方:
+
+| 項目 | 内容 |
+| --- | --- |
+| 型 | `revolute` → `UsdPhysics.RevoluteJoint`、`prismatic` → `UsdPhysics.PrismaticJoint` |
+| `body0` / `body1` | `body0` は空（世界に固定）、`body1` は扉本体の `mesh` prim |
+| 単位 | 座標は IFC の長さ単位 × `lengthUnitScale`（m）÷ stage の `metersPerUnit`。`--y-up` は `/IFC_Model` の回転をそのまま通すので、メッシュと軸がずれない |
+| 軸 | `physics:axis = "X"`。`localRot0/localRot1` で関節の X 軸を `axis.direction`（直動は `direction`）に合わせる。`localPos0` は世界での軸の原点、`localPos1` は `body1` のローカル。直動は原点を持たないので世界の原点に置く |
+| 上下限 | 回転は度のまま。直動は stage の長さ単位へ換算（`lengthUnitScale` / `metersPerUnit`）。角度は軸まわりの右手系で、正の角度が `opensToward` 側に開く |
+| `customData` | `state`（`needs-review` / `confirmed`）、`assumptionId`（無ければ空文字）、`operationType`、`passability`、`ifcGlobalId`、回転は `opensToward`（stage のワールド向き） |
+
+`state: needs-review` の関節も書き出す。使ってよいかは `customData.state` を見て利用側（BWS の
+世界検証）が決める。
 
 変換済みのUSD（推奨）またはIFCを直接、メッシュの占有ボクセルへ変換する。
 複数の `--size` を指定するとLOD（詳細度）ごとのボクセルデータになる。
