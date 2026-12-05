@@ -243,6 +243,45 @@ def test_static_part_with_parent_gets_no_collision(tmp_path):
         assert not prim.HasAPI(UsdPhysics.RigidBodyAPI)
 
 
+@pytest.mark.parametrize("mutate,reason", [
+    (lambda j: j["source"].pop("operationType"), "operationType"),
+    (lambda j: j["source"].update(operationType=""), "operationType"),
+    (lambda j: j["source"].pop("from"), "source.from"),
+    (lambda j: j["source"].pop("geometry"), "source.geometry"),
+])
+def test_incomplete_source_rejected(tmp_path, mutate, reason):
+    _, ids = _setup(tmp_path)
+    with pytest.raises(ValueError, match=reason):
+        load_physics_roles(_bad(tmp_path, ids, mutate))
+
+
+def test_articulated_with_parent_or_part_with_joint_rejected(tmp_path):
+    _, ids = _setup(tmp_path)
+    j = _revolute([1.0, 1.0, 0.0], [0, 0, 1], [0, 1, 0])
+    el = _door(ids["Left"], j)
+    el["parent"] = "missing"
+    with pytest.raises(ValueError, match="must not have a parent"):
+        load_physics_roles(_roles(tmp_path / "a.json", [el]))
+    part = {"globalId": ids["Frame"], "role": "ignore", "parent": ids["Left"], "joint": j}
+    with pytest.raises(ValueError, match="joint must be null"):
+        load_physics_roles(_roles(tmp_path / "b.json", [part]))
+    stat = {"globalId": ids["Frame"], "role": "static", "joint": j}
+    with pytest.raises(ValueError, match="only valid for articulated"):
+        load_physics_roles(_roles(tmp_path / "c.json", [stat]))
+
+
+def test_static_with_parent_keeps_collision_without_doors(tmp_path):
+    ifc, ids = _setup(tmp_path)
+    roles = _roles(tmp_path / "r.json", [
+        {"globalId": ids["Frame"], "role": "static", "parent": "whatever"},
+    ])
+    out = tmp_path / "o.usda"
+    convert(ifc, out, physics_roles=roles)
+    stage = Usd.Stage.Open(str(out))
+    frame = next(p for p in stage.Traverse() if p.GetCustomDataByKey("GUID") == ids["Frame"])
+    assert any(p.HasAPI(UsdPhysics.CollisionAPI) for p in [frame, *frame.GetChildren()])
+
+
 def test_joint_names_do_not_collide_for_dollar_and_underscore():
     from ifc2usd.physics import _joint_name
 

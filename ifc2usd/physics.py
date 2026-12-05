@@ -100,6 +100,11 @@ def _parse_joint(joint, gid: str) -> PhysicsJoint:
     if not isinstance(source, dict):
         raise ValueError(f"physics-roles: joint source of {gid} must be an object")
     op = source.get("operationType")
+    if not isinstance(op, str) or not op:
+        raise ValueError(f"physics-roles: joint source.operationType of {gid} must be a non-empty string")
+    for key in ("from", "geometry"):
+        if source.get(key) is None:
+            raise ValueError(f"physics-roles: joint source.{key} of {gid} is required")
     limits = joint.get("limits")
     if not isinstance(limits, dict):
         raise ValueError(f"physics-roles: joint limits of {gid} must be an object")
@@ -182,6 +187,12 @@ def load_physics_roles(path: Path) -> PhysicsRoles:
         joint = item.get("joint")
         if role == "articulated" and joint is None:
             raise ValueError(f"physics-roles: articulated element {gid} needs a joint")
+        if role == "articulated" and parent is not None:
+            raise ValueError(f"physics-roles: articulated element {gid} must not have a parent")
+        if joint is not None and parent is not None:
+            raise ValueError(f"physics-roles: door part {gid} has a parent, so its joint must be null")
+        if joint is not None and role != "articulated":
+            raise ValueError(f"physics-roles: joint is only valid for articulated elements ({gid} is {role})")
         if joint is not None:
             joint = _parse_joint(joint, gid)
         elements.append(PhysicsElement(gid, role, approx, material, passability, parent, joint))
@@ -229,11 +240,12 @@ def apply_physics(stage, roles: PhysicsRoles, mesh_paths: dict, y_up: bool) -> N
     phys_materials: dict = {}
     applied = skipped = 0
     articulated: list = []
+    doors = {e.global_id for e in roles.elements if e.role == "articulated"}
     for el in sorted(roles.elements, key=lambda e: e.global_id):
         if el.role not in ("static", "articulated"):
             continue
-        if el.parent is not None:
-            continue  # 扉の部品は衝突から外す（README 参照）
+        if el.parent in doors:
+            continue  # 扉の部品は衝突から外す（README 参照）。扉が無ければ従来どおり
         path = mesh_paths.get(el.global_id)
         if path is None:
             skipped += 1
