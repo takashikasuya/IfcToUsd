@@ -122,34 +122,34 @@ _CANDIDATE_CHUNK = 2_000_000
 _SAT_EPS = 1e-9
 
 
-def _triangles_overlap_unit_boxes(rel: np.ndarray) -> np.ndarray:
-    """三角形（(N,3,3)、箱中心を原点に正規化済み）が一辺1の開いた箱と交わるか。
+def _sat_axes(w: np.ndarray):
+    """三角形ごと（(V,3,3)、格子単位座標）に SAT の10軸と投影区間を前計算する。
 
     Akenine-Möller の分離軸定理: 三角形法線と、辺×箱軸の9本の軸のどれかで分離
     できれば非交差（箱の3軸はAABB候補で判定済み）。接触のみ（面が箱の境界に
     ちょうど乗る）は交差とみなさない（セルは開区間という従来の規則と同じ）。
+
+    軸は三角形法線と「辺×箱軸」の9本。箱中心 c に対する頂点の投影は
+    `dot(v, a) - dot(c, a)` なので、頂点側は三角形単位で1回だけ計算し、
+    候補セル単位では `dot(c, a)` だけを評価すればよい（高速化）。
+    Returns: axes (10,V,3), pmin/pmax/half/tol/usable (10,V)
     """
-    v0, v1, v2 = rel[:, 0], rel[:, 1], rel[:, 2]
+    v0, v1, v2 = w[:, 0], w[:, 1], w[:, 2]
     edges = (v1 - v0, v2 - v1, v0 - v2)
-    separated = np.zeros(len(rel), dtype=bool)
-
-    def test(axis: np.ndarray) -> None:
-        norm = np.linalg.norm(axis, axis=1)
-        p0 = np.einsum("ij,ij->i", v0, axis)
-        p1 = np.einsum("ij,ij->i", v1, axis)
-        p2 = np.einsum("ij,ij->i", v2, axis)
-        r = 0.5 * np.abs(axis).sum(axis=1)
-        pmin = np.minimum(np.minimum(p0, p1), p2)
-        pmax = np.maximum(np.maximum(p0, p1), p2)
-        tol = _SAT_EPS * norm
-        # 軸が縮退（辺が箱軸と平行）のときは分離判定に使えない。
-        separated[:] |= (norm > 1e-12) & ((pmin >= r - tol) | (pmax <= -r + tol))
-
-    test(np.cross(edges[0], edges[1]))
+    axes = [np.cross(edges[0], edges[1])]
     for e in edges:
         for b in np.eye(3):
-            test(np.cross(e, b))
-    return ~separated
+            axes.append(np.cross(e, b))
+    axes = np.stack(axes)  # (10,V,3)
+    norm = np.linalg.norm(axes, axis=2)
+    p = np.einsum("vij,kvj->kvi", w, axes)  # (10,V,3)
+    half = 0.5 * np.abs(axes).sum(axis=2)
+    # 軸が縮退（辺が箱軸と平行）のときは分離判定に使えない。また軸が箱軸のどれかと
+    # 平行（非ゼロ成分が1つだけ）なら、その軸での分離はAABB候補で判定済みなので省く
+    # （軸に平行な面では10軸のうち実質1本だけが残る）。
+    nonzero = (np.abs(axes) > 1e-9 * norm[..., None]).sum(axis=2)
+    usable = (norm > 1e-12) & (nonzero >= 2)
+    return axes, p.min(axis=2), p.max(axis=2), half, _SAT_EPS * norm, usable
 
 
 def _surface_voxels(
@@ -224,6 +224,9 @@ def _surface_voxels(
     counts = dims.prod(axis=1)
     # 軸ごとの厚み0フラグ（軸に平行な平面内の三角形）。
     flat = (tri_max - tri_min)[idx] <= _FLAT_TOL * max(size, 1.0)  # (V, 3)
+    # 三角形単位のSAT前計算（フラット軸は頂点座標を0へ射影）。
+    w = np.where(flat[:, None, :], 0.0, (tri_verts[idx] - origin) / size)
+    axes, pmin, pmax, half, tol, usable = _sat_axes(w)
 
     start = 0
     n = len(idx)
@@ -243,13 +246,23 @@ def _surface_voxels(
         lx = local // (d[:, 2] * d[:, 1])
         cells = lo[idx[rep]] + np.stack([lx, ly, lz], axis=1)  # (N, 3)
 
-        t = idx[rep]
-        # セル中心を原点、一辺1の単位箱へ正規化した座標で判定する。
-        rel = (tri_verts[t] - origin) / size - (cells[:, None, :] + 0.5)
-        # 軸に平行な平面内の三角形は、その軸の座標をセル中心面へ射影して面内だけで判定する
-        # （解決済みの退化面セルでは接触が交差扱いにならないため）。
-        rel = np.where(flat[rep][:, None, :], 0.0, rel)  # (N,1,3)→(N,3,3)
-        keep = _triangles_overlap_unit_boxes(rel)
+        # セル中心を原点、一辺1の単位箱へ正規化した座標で判定する。軸に平行な平面内の
+        # 三角形は、その軸の座標をセル中心面へ射影して面内だけで判定する（解決済みの
+        # 退化面セルでは接触が交差扱いにならないため）＝その軸で頂点・セル中心とも0にする。
+        cc = np.where(flat[rep], 0.0, cells + 0.5)  # (N,3)
+        separated = np.zeros(len(cells), dtype=bool)
+        for k in range(10):
+            sel = np.nonzero(usable[k][rep])[0]  # この軸が有効な三角形の候補だけ
+            if len(sel) == 0:
+                continue
+            r = rep[sel]
+            sk = np.einsum("ij,ij->i", cc[sel], axes[k][r])
+            h = half[k][r]
+            tl = tol[k][r]
+            sep = ((pmin[k][r] - sk) >= h - tl) | ((pmax[k][r] - sk) <= -h + tl)
+            separated[sel[sep]] = True
+        # 候補が1セルだけの三角形はAABB内に収まるので必ず交差する（SAT不要）。
+        keep = ~separated | (counts[rep] == 1)
         cx = cells[keep]
         voxels.update(zip(cx[:, 0].tolist(), cx[:, 1].tolist(), cx[:, 2].tolist()))
     return voxels
