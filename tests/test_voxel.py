@@ -254,3 +254,73 @@ def test_voxelize_rejects_origin_above_mesh_bounds(stage):
     vertices, indices = world_mesh(stage, wall_mesh_path(stage, "Wall North"))
     with pytest.raises(ValueError):
         voxelize_mesh(vertices, indices, size=0.5, origin=(10.0, 10.0, 10.0))
+
+
+# --- Issue #93: 斜めの面の厳密な三角形-ボックス交差判定 ---
+
+
+def _rotated_box(extents, angle_deg, translation=(0.0, 0.0, 0.0)):
+    box = trimesh.creation.box(extents=extents)
+    box.apply_transform(trimesh.transformations.rotation_matrix(math.radians(angle_deg), [0, 0, 1]))
+    box.apply_translation(translation)
+    return box.vertices[box.faces].reshape(-1, 3), np.arange(len(box.faces) * 3)
+
+
+@pytest.mark.parametrize("angle", [30, 45])
+def test_rotated_thin_wall_columns_bounded_and_bbox_corners_empty(angle):
+    size = 0.25
+    verts, idx = _rotated_box([20.0, 0.2, 3.8], angle, (15.0, 15.0, 2.0))
+    _, vox = voxelize_mesh(verts, idx, size)
+    cols = {(x, y) for x, y, _ in vox}
+    assert len(cols) <= (20.0 + 2 * size) * (0.2 + 2 * size) / size**2
+    xs = [c[0] for c in cols]
+    ys = [c[1] for c in cols]
+    bbox_cells = (max(xs) - min(xs) + 1) * (max(ys) - min(ys) + 1)
+    assert len(cols) < 0.2 * bbox_cells
+    # 壁は一方の対角に沿うので、外接箱のもう一方の対角の隅は空
+    assert (min(xs), max(ys)) not in cols or (max(xs), min(ys)) not in cols
+
+
+def test_unrotated_box_matches_aabb_rule():
+    size = 0.25
+    verts, idx = _rotated_box([20.0, 0.2, 3.8], 0, (10.0, 5.0, 2.0))
+    _, vox = voxelize_mesh(verts, idx, size)
+    lo, hi = verts.min(axis=0), verts.max(axis=0)
+    n = np.ceil((hi - lo) / size - 1e-9).astype(int)
+    expect = {(x, y, z) for x in range(n[0]) for y in range(n[1]) for z in range(n[2])}
+    assert vox == expect
+
+
+def test_random_triangle_sample_points_are_occupied():
+    rng = np.random.default_rng(0)
+    size = 0.5
+    for _ in range(30):
+        tri = rng.uniform(0, 6, size=(3, 3))
+        origin = tri.min(axis=0)
+        _, vox = voxelize_mesh(tri, [[0, 1, 2]], size, origin=tuple(origin))
+        a, b, c = tri
+        pts = [a, b, c, (a + b) / 2, (b + c) / 2, (c + a) / 2, (a + b + c) / 3]
+        for _ in range(20):
+            u, v = rng.uniform(size=2)
+            if u + v > 1:
+                u, v = 1 - u, 1 - v
+            pts.append(a + u * (b - a) + v * (c - a))
+        for p in pts:
+            cell = tuple(np.floor((p - origin) / size).astype(int))
+            assert cell in vox, (cell, p)
+
+
+def test_tilted_slab_far_bbox_corner_is_empty():
+    verts = np.array([[0, 0, 0], [10, 0, 0], [10, 10, 10], [0, 10, 10]], float)
+    _, vox = voxelize_mesh(verts, [[0, 1, 2], [0, 2, 3]], 1.0)
+    assert (5, 0, 9) not in vox and (5, 9, 0) not in vox
+    assert len(vox) < 10 * 10 * 10 / 2
+
+
+def test_fill_rotated_solid_box_fills_interior():
+    verts, idx = _rotated_box([6.0, 6.0, 6.0], 30, (10.0, 10.0, 10.0))
+    _, surface = voxelize_mesh(verts, idx, 0.5)
+    _, filled = voxelize_mesh(verts, idx, 0.5, fill=True)
+    center = tuple(np.floor((np.array([10.0, 10.0, 10.0]) - verts.min(axis=0)) / 0.5).astype(int))
+    assert center in filled and center not in surface
+    assert len(filled) > len(surface)
