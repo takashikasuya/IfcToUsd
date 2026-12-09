@@ -324,3 +324,23 @@ def test_fill_rotated_solid_box_fills_interior():
     center = tuple(np.floor((np.array([10.0, 10.0, 10.0]) - verts.min(axis=0)) / 0.5).astype(int))
     assert center in filled and center not in surface
     assert len(filled) > len(surface)
+
+
+def test_sat_near_boundary_overlap_not_dropped():
+    """境界すれすれ（1e-10）の正の重なりを許容誤差で落とさない（Issue #93 レビュー）。"""
+    from ifc2usd import voxel
+
+    verts = np.array([(0, 0, 0), (2, 0, 0), (0, 2.000000001, 0)], dtype=float)
+    tris = np.array([[0, 1, 2]])
+    assert (1, 1, 0) in voxel._surface_voxels(verts, tris, 1.0, np.zeros(3))
+
+
+def test_surface_voxels_splits_huge_single_triangle(monkeypatch):
+    """1三角形の候補数が上限を超えても分割して同じ結果になる。"""
+    from ifc2usd import voxel
+
+    verts = np.array([(0, 0, 0.3), (6, 1, 5.1), (1, 6, 2.2)], dtype=float)
+    tris = np.array([[0, 1, 2]])
+    ref = voxel._surface_voxels(verts, tris, 0.5, np.zeros(3))
+    monkeypatch.setattr(voxel, "_CANDIDATE_CHUNK", 7)
+    assert voxel._surface_voxels(verts, tris, 0.5, np.zeros(3)) == ref

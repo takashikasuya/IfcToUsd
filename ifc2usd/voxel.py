@@ -119,7 +119,7 @@ def _isclose(a: np.ndarray, b: np.ndarray, tol: float = 1e-9) -> np.ndarray:
 
 _FLAT_TOL = 1e-9
 _CANDIDATE_CHUNK = 2_000_000
-_SAT_EPS = 1e-9
+_SAT_EPS = 1e-12
 
 
 def _sat_axes(w: np.ndarray):
@@ -228,18 +228,27 @@ def _surface_voxels(
     w = np.where(flat[:, None, :], 0.0, (tri_verts[idx] - origin) / size)
     axes, pmin, pmax, half, tol, usable = _sat_axes(w)
 
-    start = 0
+    # 1三角形の候補数が上限を超える場合も上限内に収まるよう、三角形を最大
+    # _CANDIDATE_CHUNK セルの区間（セグメント）へ分割してからまとめる。
     n = len(idx)
-    while start < n:
-        csum = np.cumsum(counts[start:])
+    nseg = (counts + _CANDIDATE_CHUNK - 1) // _CANDIDATE_CHUNK
+    seg_tri = np.repeat(np.arange(n), nseg)
+    seg_first = np.cumsum(nseg) - nseg
+    seg_off = (np.arange(len(seg_tri)) - np.repeat(seg_first, nseg)) * _CANDIDATE_CHUNK
+    seg_cnt = np.minimum(counts[seg_tri] - seg_off, _CANDIDATE_CHUNK)
+
+    start = 0
+    nsegs = len(seg_tri)
+    while start < nsegs:
+        csum = np.cumsum(seg_cnt[start:])
         take = max(int(np.searchsorted(csum, _CANDIDATE_CHUNK, side="right")), 1)
-        tri = np.arange(start, min(start + take, n))
+        sl = slice(start, min(start + take, nsegs))
         start += take
 
-        c = counts[tri]
-        rep = np.repeat(tri, c)
+        c = seg_cnt[sl]
+        rep = np.repeat(seg_tri[sl], c)
         first = np.cumsum(c) - c
-        local = np.arange(int(c.sum())) - np.repeat(first, c)
+        local = np.arange(int(c.sum())) - np.repeat(first, c) + np.repeat(seg_off[sl], c)
         d = dims[rep]
         lz = local % d[:, 2]
         ly = (local // d[:, 2]) % d[:, 1]
