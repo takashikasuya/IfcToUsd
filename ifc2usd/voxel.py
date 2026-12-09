@@ -117,6 +117,41 @@ def _isclose(a: np.ndarray, b: np.ndarray, tol: float = 1e-9) -> np.ndarray:
     return np.abs(a - b) <= np.maximum(tol * np.maximum(np.abs(a), np.abs(b)), tol)
 
 
+_FLAT_TOL = 1e-9
+_CANDIDATE_CHUNK = 2_000_000
+_SAT_EPS = 1e-12
+
+
+def _sat_axes(w: np.ndarray):
+    """三角形ごと（(V,3,3)、格子単位座標）に SAT の10軸と投影区間を前計算する。
+
+    Akenine-Möller の分離軸定理: 三角形法線と、辺×箱軸の9本の軸のどれかで分離
+    できれば非交差（箱の3軸はAABB候補で判定済み）。接触のみ（面が箱の境界に
+    ちょうど乗る）は交差とみなさない（セルは開区間という従来の規則と同じ）。
+
+    軸は三角形法線と「辺×箱軸」の9本。箱中心 c に対する頂点の投影は
+    `dot(v, a) - dot(c, a)` なので、頂点側は三角形単位で1回だけ計算し、
+    候補セル単位では `dot(c, a)` だけを評価すればよい（高速化）。
+    Returns: axes (10,V,3), pmin/pmax/half/tol/usable (10,V)
+    """
+    v0, v1, v2 = w[:, 0], w[:, 1], w[:, 2]
+    edges = (v1 - v0, v2 - v1, v0 - v2)
+    axes = [np.cross(edges[0], edges[1])]
+    for e in edges:
+        for b in np.eye(3):
+            axes.append(np.cross(e, b))
+    axes = np.stack(axes)  # (10,V,3)
+    norm = np.linalg.norm(axes, axis=2)
+    p = np.einsum("vij,kvj->kvi", w, axes)  # (10,V,3)
+    half = 0.5 * np.abs(axes).sum(axis=2)
+    # 軸が縮退（辺が箱軸と平行）のときは分離判定に使えない。また軸が箱軸のどれかと
+    # 平行（非ゼロ成分が1つだけ）なら、その軸での分離はAABB候補で判定済みなので省く
+    # （軸に平行な面では10軸のうち実質1本だけが残る）。
+    nonzero = (np.abs(axes) > 1e-9 * norm[..., None]).sum(axis=2)
+    usable = (norm > 1e-12) & (nonzero >= 2)
+    return axes, p.min(axis=2), p.max(axis=2), half, _SAT_EPS * norm, usable
+
+
 def _surface_voxels(
     vertices: np.ndarray, triangles: np.ndarray, size: float, origin: np.ndarray
 ) -> set[tuple[int, int, int]]:
@@ -132,19 +167,17 @@ def _surface_voxels(
     ちょうど揃った形状（例: 1m立方体を0.5m格子で処理）で全面が退化面かつ
     格子線上に乗り、表面が丸ごと消失するバグになる。
 
-    既知の制限: 判定はAABB単位であり、真の三角形-ボックス交差判定ではない。
-    軸並行な形状（壁・床など典型的なBIM要素）ではAABBが実際の面と一致するため
-    厳密だが、斜めの三角形（傾斜屋根・筋交いなど）ではAABBが実面より広くなり、
-    占有ボクセルを過大評価する（false positive）。
+    各三角形の候補はAABB内のセルで、その中から三角形と実際に交わるセルだけを占有に
+    する（三角形-ボックスの厳密な交差判定、Issue #93）。斜めの大きな三角形でも
+    AABBの内部を丸ごと塗らない。面がセルの境界にちょうど乗るだけの接触は交差と
+    みなさない（セルは開区間）。軸に平行な平面内の三角形（厚み0）は、上記の退化面
+    の解決で選ばれたセルの中で面内だけ判定する。軸並行な長方形面は2三角形の和が
+    AABBと一致するので、軸並行形状の結果は従来と変わらない。
 
     呼び出し側（voxelize_mesh）で `origin` がメッシュのAABB最小点以下である
     ことを検証済みのため、ここでは格子インデックスが負にならない前提で計算する。
 
-    三角形ごとのAABB計算・退化面解決はnumpyで全三角形をまとめてベクトル化し、
-    ボクセルセルへの展開（三角形ごとに箱の大きさが異なるため完全にはベクトル化
-    できない）だけを三角形単位のループ（`np.meshgrid`によるベクトル化済みの
-    展開）で行う（Issue #35/E7-1、旧・素朴な三重Pythonループとの等価性は
-    ランダム化した差分テストで検証済み）。
+    AABB計算・退化面解決・候補セル展開・交差判定はすべてnumpyで一括処理する。
     """
     if len(triangles) == 0:
         return set()
@@ -179,19 +212,68 @@ def _surface_voxels(
     lo = np.maximum(lo, 0)
     valid = ~np.any(hi < lo, axis=1)
 
-    # 三角形ごとに箱の大きさが異なるため、セル展開自体は三角形単位のループになる。
-    # ただし展開そのもの(np.meshgrid)と最終的な重複排除(Pythonのset)はそれぞれ
-    # ベクトル化・高速なデータ構造に任せる。集合への追加は
-    # `set.update(zip(gx.tolist(), gy.tolist(), gz.tolist()))`の形にすること
-    # （`np.stack(...).tolist()`のような2次元配列への`.tolist()`は、同じ要素数でも
-    # 軸ごとに`.tolist()`してzipするより明確に遅いことをベンチマークで確認済み）。
+    # 候補セル（三角形のAABB内）を全三角形ぶんまとめてnumpyで展開し、三角形-ボックス
+    # 交差判定（SAT）を一括で行う。三角形単位のPythonループは無い（候補数が多いときは
+    # メモリ上限のため三角形のまとまりごとに分割する）。集合への追加は軸ごとに
+    # `.tolist()`してzipする形が最速（2次元配列の`.tolist()`は遅い）。
     voxels: set[tuple[int, int, int]] = set()
-    for i in np.nonzero(valid)[0]:
-        xs = np.arange(lo[i, 0], hi[i, 0] + 1)
-        ys = np.arange(lo[i, 1], hi[i, 1] + 1)
-        zs = np.arange(lo[i, 2], hi[i, 2] + 1)
-        gx, gy, gz = np.meshgrid(xs, ys, zs, indexing="ij")
-        voxels.update(zip(gx.ravel().tolist(), gy.ravel().tolist(), gz.ravel().tolist()))
+    idx = np.nonzero(valid)[0]
+    if len(idx) == 0:
+        return voxels
+    dims = hi[idx] - lo[idx] + 1  # (V, 3)
+    counts = dims.prod(axis=1)
+    # 軸ごとの厚み0フラグ（軸に平行な平面内の三角形）。
+    flat = (tri_max - tri_min)[idx] <= _FLAT_TOL * max(size, 1.0)  # (V, 3)
+    # 三角形単位のSAT前計算（フラット軸は頂点座標を0へ射影）。
+    w = np.where(flat[:, None, :], 0.0, (tri_verts[idx] - origin) / size)
+    axes, pmin, pmax, half, tol, usable = _sat_axes(w)
+
+    # 1三角形の候補数が上限を超える場合も上限内に収まるよう、三角形を最大
+    # _CANDIDATE_CHUNK セルの区間（セグメント）へ分割してからまとめる。
+    n = len(idx)
+    nseg = (counts + _CANDIDATE_CHUNK - 1) // _CANDIDATE_CHUNK
+    seg_tri = np.repeat(np.arange(n), nseg)
+    seg_first = np.cumsum(nseg) - nseg
+    seg_off = (np.arange(len(seg_tri)) - np.repeat(seg_first, nseg)) * _CANDIDATE_CHUNK
+    seg_cnt = np.minimum(counts[seg_tri] - seg_off, _CANDIDATE_CHUNK)
+
+    start = 0
+    nsegs = len(seg_tri)
+    while start < nsegs:
+        csum = np.cumsum(seg_cnt[start:])
+        take = max(int(np.searchsorted(csum, _CANDIDATE_CHUNK, side="right")), 1)
+        sl = slice(start, min(start + take, nsegs))
+        start += take
+
+        c = seg_cnt[sl]
+        rep = np.repeat(seg_tri[sl], c)
+        first = np.cumsum(c) - c
+        local = np.arange(int(c.sum())) - np.repeat(first, c) + np.repeat(seg_off[sl], c)
+        d = dims[rep]
+        lz = local % d[:, 2]
+        ly = (local // d[:, 2]) % d[:, 1]
+        lx = local // (d[:, 2] * d[:, 1])
+        cells = lo[idx[rep]] + np.stack([lx, ly, lz], axis=1)  # (N, 3)
+
+        # セル中心を原点、一辺1の単位箱へ正規化した座標で判定する。軸に平行な平面内の
+        # 三角形は、その軸の座標をセル中心面へ射影して面内だけで判定する（解決済みの
+        # 退化面セルでは接触が交差扱いにならないため）＝その軸で頂点・セル中心とも0にする。
+        cc = np.where(flat[rep], 0.0, cells + 0.5)  # (N,3)
+        separated = np.zeros(len(cells), dtype=bool)
+        for k in range(10):
+            sel = np.nonzero(usable[k][rep])[0]  # この軸が有効な三角形の候補だけ
+            if len(sel) == 0:
+                continue
+            r = rep[sel]
+            sk = np.einsum("ij,ij->i", cc[sel], axes[k][r])
+            h = half[k][r]
+            tl = tol[k][r]
+            sep = ((pmin[k][r] - sk) >= h - tl) | ((pmax[k][r] - sk) <= -h + tl)
+            separated[sel[sep]] = True
+        # 候補が1セルだけの三角形はAABB内に収まるので必ず交差する（SAT不要）。
+        keep = ~separated | (counts[rep] == 1)
+        cx = cells[keep]
+        voxels.update(zip(cx[:, 0].tolist(), cx[:, 1].tolist(), cx[:, 2].tolist()))
     return voxels
 
 
