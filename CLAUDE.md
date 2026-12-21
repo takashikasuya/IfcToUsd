@@ -226,8 +226,11 @@ The `ifc2usd/` package is the deliverable. It is a clean-room refactor of `IFC_t
 
 - **Z-UP by default** (IFC standard); `--y-up` swaps Y/Z on verts and normals and sets
   `UsdGeom.SetStageUpAxis` to Y. Keep the swap in `ifc.py` and the axis in `usd.py` in sync.
-- Normals are negated on read (`n * -1`) to correct IfcOpenShell's orientation, then reordered
-  to `faceVarying`; subdivision scheme is forced to `"none"`.
+- Normals are taken from IfcOpenShell as-is (they already follow the triangle winding; the
+  old `n * -1` made USD/GLB normals point against the winding, #95), reordered to `faceVarying`,
+  and rotated with the same placement rotation as the vertices in `usd.append_prim()`;
+  `tests/test_normals.py` checks `dot(face normal, vertex normal) > 0` on USD and GLB.
+  Subdivision scheme is forced to `"none"`.
 - Material names are sanitized for USD prim paths via `sanitize_material_name()` (hyphen→`_`,
   other punctuation dropped).
 - **three.js `Raycaster` does not respect ancestor `.visible`** — it only checks each node's

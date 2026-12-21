@@ -229,8 +229,9 @@ def get_geometry(settings, ifc_file, materials: dict, scope_ids: Optional[set] =
         matrix = _matrix12(shape.transformation.matrix)
         verts = shape.geometry.verts
         indices = shape.geometry.faces
-        # 頂点法線。IfcOpenShell の出力は反転しているため符号を戻す
-        norms = [n * -1 for n in shape.geometry.normals]
+        # 頂点法線。IfcOpenShell の法線は三角形の巻き順（反時計回りが表）と同じ向きなので、そのまま使う
+        # （以前は符号を反転していたため、USD・GLB の法線が巻き順と逆になっていた。#95）
+        norms = list(shape.geometry.normals)
 
         grouped_verts = [(verts[i], verts[i + 1], verts[i + 2]) for i in range(0, len(verts), 3)]
         grouped_norms = [(norms[i], norms[i + 1], norms[i + 2]) for i in range(0, len(norms), 3)]
