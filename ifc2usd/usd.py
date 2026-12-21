@@ -139,7 +139,14 @@ def append_prim(stage, props: dict, path: str, geometries: dict, material_prims:
 
         geom_data = geometries[guid]
         rotation, offset = decompose_transform(geom_data.transform)
-        world = geom_data._replace(vertices=(np.asarray(geom_data.vertices) @ rotation.T).tolist())
+        # 頂点と同じ回転を法線にも掛ける（掛けないと、回転した要素の法線が面とずれる。#95）
+        normals = np.asarray(geom_data.normals, dtype=float).reshape(-1, 3) @ rotation.T
+        lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+        normals = np.divide(normals, lengths, out=np.zeros_like(normals), where=lengths > 0)
+        world = geom_data._replace(
+            vertices=(np.asarray(geom_data.vertices) @ rotation.T).tolist(),
+            normals=[tuple(n) for n in normals.tolist()],
+        )
 
         UsdGeom.XformCommonAPI(prim).SetTranslate(Gf.Vec3d(*offset))
         Usd.ModelAPI(prim).SetKind(Kind.Tokens.component)
