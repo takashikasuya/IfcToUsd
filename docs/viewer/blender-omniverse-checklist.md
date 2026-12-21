@@ -38,6 +38,11 @@ Blender・NVIDIA Omniverseで読み込み、usdview（`docs/viewer/usdview-check
 
 続けて`output/ToyodaLab_structured_voxels.usda`を読み込む:
 
+> ボクセル（PointInstancer）は `purpose = proxy` なので、Blender の既定（Import の「Proxy」が
+> オフ、Python では `bpy.ops.wm.usd_import(import_proxy=False)`）では読み込まれない。Import の
+> 「Proxy」をオンにする（`import_proxy=True`）。prototype は立方体の Mesh で、`displayColor` を
+> 読む共通マテリアルが付くので、Blender でも要素の色で描かれる（Attribute ノードになる、#97）。
+
 - [ ] PointInstancer（ボクセル）がBlenderにインポートされ、インスタンスとして
       表示される、またはインポートできない/インスタンスが展開されないなど
       挙動を記録する

@@ -11,7 +11,7 @@ import filecmp
 from pathlib import Path
 
 import pytest
-from pxr import Usd, UsdGeom
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
 
 from ifc2usd import convert
 from ifc2usd.usd import elements_from_stage
@@ -107,11 +107,50 @@ def test_one_prototype_per_element_with_display_color(workspace):
         proto_index = proto_indices[start]
         # そのGUIDの全インスタンスが同じprototype(=同じ色)を指している
         assert all(proto_indices[start + i] == proto_index for i in range(count))
-        cube = UsdGeom.Cube(stage.GetPrimAtPath(targets[proto_index]))
+        cube = UsdGeom.Mesh(stage.GetPrimAtPath(targets[proto_index]))
+        assert cube  # Mesh（Blender は Cube にマテリアルを割り当てない、#97）
         expected_color = colors_by_guid[guid]
         actual_color = tuple(cube.GetDisplayColorAttr().Get()[0])
         assert tuple(round(c, 3) for c in actual_color) == tuple(round(c, 3) for c in expected_color)
-        assert cube.GetSizeAttr().Get() == 0.5
+        lo, hi = cube.GetExtentAttr().Get()
+        assert tuple(hi - lo) == (0.5, 0.5, 0.5)
+        pts = cube.GetPointsAttr().Get()
+        assert max(abs(c) for p in pts for c in p) == 0.25
+        assert list(cube.GetFaceVertexCountsAttr().Get()) == [4] * 6
+        bound, _ = UsdShade.MaterialBindingAPI(cube.GetPrim()).ComputeBoundMaterial()
+        assert bound.GetPath() == Sdf.Path("/IFC_Model/VoxelMaterials/DisplayColor")
+
+
+def test_prototype_faces_point_outward(workspace):
+    """立方体の各面の法線（右手系の巻き）が中心から外を向く。"""
+    _, _, voxels_path, _ = workspace
+    stage = Usd.Stage.Open(str(voxels_path))
+    instancer = UsdGeom.PointInstancer(stage.GetPrimAtPath("/IFC_Model/Voxels"))
+    mesh = UsdGeom.Mesh(stage.GetPrimAtPath(instancer.GetPrototypesRel().GetTargets()[0]))
+    pts = [Gf.Vec3d(p) for p in mesh.GetPointsAttr().Get()]
+    idx = list(mesh.GetFaceVertexIndicesAttr().Get())
+    assert mesh.GetOrientationAttr().Get() == UsdGeom.Tokens.rightHanded
+    assert mesh.GetNormalsInterpolation() == UsdGeom.Tokens.faceVarying
+    normals = mesh.GetNormalsAttr().Get()
+    for f in range(6):
+        a, b, c, d = (pts[i] for i in idx[4 * f:4 * f + 4])
+        n = Gf.Cross(b - a, c - a)
+        center = (a + b + c + d) / 4
+        assert Gf.Dot(n, center) > 0
+        for k in range(4):  # faceVarying の法線も同じ向き（角を立てる）
+            assert Gf.Dot(Gf.Vec3d(normals[4 * f + k]), n.GetNormalized()) > 0.999
+
+
+def test_display_color_material_reads_the_primvar(workspace):
+    _, _, voxels_path, _ = workspace
+    stage = Usd.Stage.Open(str(voxels_path))
+    material = UsdShade.Material(stage.GetPrimAtPath("/IFC_Model/VoxelMaterials/DisplayColor"))
+    surface = material.ComputeSurfaceSource()[0]
+    assert surface.GetIdAttr().Get() == "UsdPreviewSurface"
+    source = surface.GetInput("diffuseColor").GetConnectedSources()[0][0].source
+    reader = UsdShade.Shader(source.GetPrim())
+    assert reader.GetIdAttr().Get() == "UsdPrimvarReader_float3"
+    assert reader.GetInput("varname").Get() == "displayColor"
 
 
 def test_rejects_empty_sizes(tmp_path):

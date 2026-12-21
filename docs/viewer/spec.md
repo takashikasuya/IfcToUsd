@@ -104,7 +104,10 @@ def Xform "IFC_Model" (
             }
         }
         def Scope "Prototypes" {
-            def Cube "Cube_0_5" { double size = 0.5 ... }
+            def Mesh "size_0_5_Element_0" {           # 一辺 size の立方体（中心が原点）
+                color3f[] primvars:displayColor = [...]  # 要素の色
+                rel material:binding = </IFC_Model/VoxelMaterials/DisplayColor>
+            }
         }
     }
 }
@@ -113,9 +116,14 @@ def Xform "IFC_Model" (
 規約:
 
 - ボクセルレイヤーは**正本 usda を書き換えない**独立ファイルとし、reference で合成する。
-- 要素（GUID）ごとに 1 prototype（displayColor 付き Cube）を割り当て、`protoIndices` で
+- 要素（GUID）ごとに 1 prototype（displayColor 付きの立方体 Mesh、一辺 = ボクセルの size）を割り当て、`protoIndices` で
   対応付ける。要素→インスタンス範囲の対応は `customData` に GUID→[start,count] の
   辞書として記録し、ビューワーからの逆引きを可能にする。
+- prototype は `UsdGeom.Cube` ではなく `UsdGeom.Mesh`（6 面の四角形、外向き）。全 prototype に
+  共通のマテリアル `/IFC_Model/VoxelMaterials/DisplayColor`（UsdPreviewSurface の diffuseColor に
+  `UsdPrimvarReader_float3`（varname `displayColor`）をつなぐ）を割り当てる。Blender の USD 読み込みは
+  Cube にマテリアルを割り当てず、displayColor があっても灰色で描くため（#97）。Storm などは
+  displayColor をそのまま使うので、見え方は変わらない。
 - `purpose`: ボクセル = `proxy`、メッシュ = `render`（正本側は既定のまま）。
   usdview の Display Purpose 切替でメッシュ⇔ボクセルが切り替わることが受け入れ条件。
 - variant 名は `size_<m>`（`.`→`_`）。既定 variant は生成時の `--size` 先頭。
