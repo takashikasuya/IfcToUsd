@@ -21,6 +21,9 @@ logger = logging.getLogger(__name__)
 # ジオメトリから除外する空間系エレメント（開口部・空間・ゾーン）
 _EXCLUDED_TYPES = ("IfcOpeningElement", "IfcSpace", "IfcSpatialZone")
 
+# `convert --include-spaces` で書く部屋の形状の色
+SPACE_COLOR = (0.6, 0.6, 0.6)
+
 # IfcElementQuantity の実体型と、値を保持する属性名
 _QUANTITY_VALUE_ATTRS = {
     "IfcQuantityArea": "AreaValue",
@@ -257,6 +260,35 @@ def get_geometry(settings, ifc_file, materials: dict, scope_ids: Optional[set] =
 
         yield grouped_verts, indices, grouped_norms, info, material_name, diffuse_color, matrix
 
+        if not iterator.next():
+            break
+
+
+def get_space_shapes(settings, ifc_file, scope_ids: Optional[set] = None) -> Iterator[tuple[str, GeometryData]]:
+    """`convert --include-spaces` 用に、IfcSpace の (GlobalId, GeometryData) を1件ずつ生成する（#96）。
+
+    座標・法線の規約は `get_geometry()` と同じ（Z-UP のローカル座標とワールド変換）。`get_geometry()` とは
+    別の経路にして、空間が建物の要素（ボクセル化・物理の対象）に混ざらないようにする。
+    色は `SPACE_COLOR`。IFC のマテリアルは使わない。形状を持たない IfcSpace は出てこない。
+    """
+    include = [s for s in ifc_file.by_type("IfcSpace") if scope_ids is None or s.GlobalId in scope_ids]
+    if not include:
+        return
+    iterator = geom.iterator(settings, ifc_file, multiprocessing.cpu_count(), include=include)
+    if not iterator.initialize():
+        return
+    while True:
+        shape = iterator.get()
+        # include が子を辿っても空間だけを出す
+        if ifc_file.by_guid(shape.guid).is_a("IfcSpace") and (scope_ids is None or shape.guid in scope_ids):
+            mesh = shape.geometry
+            indices = mesh.faces
+            verts = [tuple(mesh.verts[i:i + 3]) for i in range(0, len(mesh.verts), 3)]
+            norms = [tuple(mesh.normals[i:i + 3]) for i in range(0, len(mesh.normals), 3)]
+            yield shape.guid, GeometryData(
+                [3] * (len(indices) // 3), verts, indices, None, SPACE_COLOR,
+                [norms[f] for f in indices], _matrix12(shape.transformation.matrix),
+            )
         if not iterator.next():
             break
 

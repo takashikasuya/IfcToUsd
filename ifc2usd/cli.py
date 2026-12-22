@@ -30,7 +30,7 @@ from tqdm import tqdm
 
 from . import __version__
 from .gltf import export_gltf
-from .ifc import GeometryData, create_settings, get_geometry, get_space_geometry
+from .ifc import GeometryData, create_settings, get_geometry, get_space_geometry, get_space_shapes
 from .mapping import MappingValidationError
 from .performance import run_benchmark
 from .serve import build_serve_directory, make_server
@@ -59,13 +59,17 @@ def convert(
     y_up: bool = False,
     scope: ConvertScope | None = None,
     physics_roles: Path | None = None,
+    include_spaces: bool = False,
 ) -> Path:
     """IFC ファイルを構造化された USD ステージへ変換して書き出す。
 
     ``scope`` を渡すと、その階・要素だけを出力する（空間の階層は保つ。``ifc2usd.scope``）。
     見つからない GlobalId などの不正な範囲は ValueError。
     ``physics_roles`` に IMS の physics-roles-v1 JSON を渡すと USD Physics を書く（不正は ValueError）。
+    ``include_spaces`` で IfcSpace の形状も書く（``spaceMesh``、purpose = guide。#96）。
     """
+    if include_spaces and scope is not None and scope.storey is None:
+        raise ValueError("--include-spaces cannot be used with --global-ids (the list cannot contain spaces)")
     physics = load_physics_roles(physics_roles) if physics_roles is not None else None
     logger.info("Opening IFC: %s", ifc_path)
     ifc_file = ifcopenshell.open(str(ifc_path))
@@ -89,6 +93,10 @@ def convert(
 
     logger.info("Extracted %d geometries, %d materials", len(geometries), len(materials))
 
+    spaces = dict(get_space_shapes(settings, ifc_file, scope_ids)) if include_spaces else None
+    if spaces is not None:
+        logger.info("Extracted %d IfcSpace geometries", len(spaces))
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
     build_stage(
         ifc_file,
@@ -99,6 +107,7 @@ def convert(
         scope_ids=scope_ids,
         scope_record=scope.record() if scope is not None else None,
         physics=physics,
+        spaces=spaces,
     )
     logger.info("Wrote USD: %s", output_path)
     return output_path
@@ -130,6 +139,11 @@ def _add_convert_arguments(parser: argparse.ArgumentParser) -> None:
         "--physics-roles", type=Path, metavar="FILE",
         help="IMS physics-roles-v1 JSON: write USD Physics (static colliders on the mesh prims of "
         "role=static elements, physics materials, /PhysicsScene)",
+    )
+    parser.add_argument(
+        "--include-spaces", action="store_true",
+        help="Also write IfcSpace geometry as <Space>/spaceMesh prims (purpose=guide); "
+        "cannot be combined with --global-ids",
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging")
 
@@ -171,7 +185,8 @@ def _run_convert(args: argparse.Namespace, parser: argparse.ArgumentParser) -> i
     output_path = args.output or _default_output(args.ifc_path)
     try:
         convert(
-            args.ifc_path, output_path, y_up=args.y_up, scope=scope, physics_roles=args.physics_roles
+            args.ifc_path, output_path, y_up=args.y_up, scope=scope, physics_roles=args.physics_roles,
+            include_spaces=args.include_spaces,
         )
     except ValueError as exc:
         # 範囲の誤り（見つからない GlobalId など）は使い方の誤りとして終了コード 2
@@ -396,6 +411,10 @@ def _add_export_gltf_arguments(parser: argparse.ArgumentParser) -> None:
         "-o", "--output", type=Path, default=None,
         help="Output .glb path (default: output/<name>.glb)",
     )
+    parser.add_argument(
+        "--no-spaces", action="store_true",
+        help="Leave out IfcSpace geometry (present only if the USD was converted with --include-spaces)",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging")
 
 
@@ -407,7 +426,7 @@ def _run_export_gltf(args: argparse.Namespace, parser: argparse.ArgumentParser) 
     stage = Usd.Stage.Open(str(args.usd_path))
     output_path = args.output or _default_gltf_output(args.usd_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    export_gltf(stage, str(output_path))
+    export_gltf(stage, str(output_path), include_spaces=not args.no_spaces)
     logger.info("Wrote GLB: %s", output_path)
     return 0
 

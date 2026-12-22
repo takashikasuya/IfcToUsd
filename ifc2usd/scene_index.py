@@ -10,7 +10,7 @@ from typing import Optional
 
 from pxr import Usd, UsdGeom
 
-from .usd import MESH_PRIM_NAME
+from .usd import MESH_PRIM_NAME, SPACE_MESH_PRIM_NAME
 
 _SCHEMA_VERSION = 1
 
@@ -42,7 +42,9 @@ def _tree_node(prim: Usd.Prim) -> dict:
     all_custom_data = prim.GetCustomData()
     cd = {key: all_custom_data[key] for key in _METADATA_KEYS if key in all_custom_data}
     children = [
-        _tree_node(child) for child in prim.GetChildren() if child.GetName() != MESH_PRIM_NAME
+        _tree_node(child)
+        for child in prim.GetChildren()
+        if child.GetName() not in (MESH_PRIM_NAME, SPACE_MESH_PRIM_NAME)
     ]
     return {
         "path": str(prim.GetPath()),
