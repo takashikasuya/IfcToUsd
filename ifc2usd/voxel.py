@@ -13,7 +13,7 @@ from collections import deque
 from typing import NamedTuple, Optional, Sequence
 
 import numpy as np
-from pxr import Gf, Sdf, Usd, UsdGeom
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
 
 _JSON_VERSION = 3  # v3: indicesがdelta+RLE符号化された形式（Issue #38 / E7-4）
 _UNITS = "m"
@@ -574,6 +574,47 @@ def _variant_name(size: float) -> str:
     return f"size_{size}".replace(".", "_")
 
 
+# 一辺 1 の立方体（中心が原点）。面は外向き（rightHanded）
+_CUBE_POINTS = [(-0.5, -0.5, -0.5), (0.5, -0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, 0.5, -0.5),
+                (-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (0.5, 0.5, 0.5), (-0.5, 0.5, 0.5)]
+_CUBE_FACES = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6, 3, 0, 4, 7]
+_CUBE_NORMALS = [(0, 0, -1), (0, 0, 1), (0, -1, 0), (1, 0, 0), (0, 1, 0), (-1, 0, 0)]  # 面の順
+
+
+def _define_cube_mesh(stage, path, size: float):
+    """一辺 ``size`` の立方体（中心が原点）の Mesh。Cube と同じ形を、どの DCC でもマテリアルが効く Mesh で。"""
+    mesh = UsdGeom.Mesh.Define(stage, path)
+    h = float(size)
+    mesh.CreatePointsAttr([Gf.Vec3f(x * h, y * h, z * h) for x, y, z in _CUBE_POINTS])
+    mesh.CreateFaceVertexCountsAttr([4] * 6)
+    mesh.CreateFaceVertexIndicesAttr(_CUBE_FACES)
+    mesh.CreateSubdivisionSchemeAttr().Set(UsdGeom.Tokens.none)
+    # 面ごとの法線（faceVarying）。無いと Blender などが頂点で平均して角の丸い箱に描く
+    mesh.CreateNormalsAttr([Gf.Vec3f(*n) for n in _CUBE_NORMALS for _ in range(4)])
+    mesh.SetNormalsInterpolation(UsdGeom.Tokens.faceVarying)
+    mesh.CreateExtentAttr().Set([Gf.Vec3f(-h / 2, -h / 2, -h / 2), Gf.Vec3f(h / 2, h / 2, h / 2)])
+    return mesh
+
+
+def _display_color_material(stage, scope_path):
+    """``primvars:displayColor`` を diffuseColor に使う UsdPreviewSurface のマテリアル（全 prototype で共通）。
+    usdview（Storm）・Blender（Attribute ノードになる）などで要素の色が出る。"""
+    UsdGeom.Scope.Define(stage, scope_path)
+    material = UsdShade.Material.Define(stage, scope_path.AppendChild("DisplayColor"))
+    surface = UsdShade.Shader.Define(stage, material.GetPath().AppendChild("PreviewSurface"))
+    surface.CreateIdAttr("UsdPreviewSurface")
+    reader = UsdShade.Shader.Define(stage, material.GetPath().AppendChild("DisplayColorReader"))
+    reader.CreateIdAttr("UsdPrimvarReader_float3")
+    reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set("displayColor")
+    reader.CreateInput("fallback", Sdf.ValueTypeNames.Float3).Set(Gf.Vec3f(0.5, 0.5, 0.5))
+    color = reader.CreateOutput("result", Sdf.ValueTypeNames.Float3)
+    surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(color)
+    surface.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.8)
+    surface.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
+    material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+    return material
+
+
 def build_voxel_stage(
     elements: Sequence[VoxelElement],
     sizes: Sequence[float],
@@ -599,7 +640,11 @@ def build_voxel_stage(
     書き出す必要がある。この関数がその区別を吸収するため、呼び出し側は本関数の
     返り値（書き出し先パス）だけを見ればよい。
 
-    要素（GUID）ごとに1 prototype（サイズ・displayColor付きCube）を割り当て、
+    要素（GUID）ごとに1 prototype（一辺 size の立方体 Mesh、displayColor 付き）を割り当て、
+    全 prototype に `displayColor` を読む共通マテリアル（`VoxelMaterials/DisplayColor`、
+    UsdPreviewSurface + UsdPrimvarReader_float3）を割り当てる。Cube（UsdGeom.Cube）にしないのは、
+    Blender の USD 読み込みが Cube にマテリアルを割り当てず、displayColor があっても灰色で
+    描くため（#97）。
     `customData["elementRanges"]` に GUID -> [start, count]（positions/
     protoIndices 内でのインスタンス範囲）を記録し、ビューワーからの逆引きを
     可能にする。LODサイズごとに `voxelLOD` variantSet の1 variantを対応させ、
@@ -633,6 +678,7 @@ def build_voxel_stage(
 
     prototypes_path = voxels_path.AppendChild("Prototypes")
     UsdGeom.Scope.Define(stage, prototypes_path)
+    material = _display_color_material(stage, root_path.AppendChild("VoxelMaterials"))
 
     variant_set = instancer.GetPrim().GetVariantSets().AddVariantSet("voxelLOD")
 
@@ -671,9 +717,9 @@ def build_voxel_stage(
                     proto_indices.append(proto_index)
 
                 cube_path = prototypes_path.AppendChild(f"{variant_name}_Element_{proto_index}")
-                cube = UsdGeom.Cube.Define(stage, cube_path)
-                cube.CreateSizeAttr().Set(size)
+                cube = _define_cube_mesh(stage, cube_path, size)
                 cube.GetDisplayColorAttr().Set([Gf.Vec3f(*el.color)])
+                UsdShade.MaterialBindingAPI.Apply(cube.GetPrim()).Bind(material)
                 proto_targets.append(cube_path)
 
             instancer.CreatePositionsAttr().Set(positions)

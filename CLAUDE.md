@@ -62,8 +62,10 @@ The `ifc2usd/` package is the deliverable. It is a clean-room refactor of `IFC_t
   convention `append_prim()` writes.
 - `voxel.py` — surface/interior voxelization (`voxelize_mesh`, AABB-vs-grid-cell overlap on
   numpy arrays), self-implemented Morton (Z-order) encode/decode, `build_voxel_json()` (spec.md
-  §2 JSON v3), and `build_voxel_stage()` (spec.md §3 PointInstancer layer — one prototype Cube
-  per element, one `voxelLOD` variant per `--size`, referencing the canonical USD without
+  §2 JSON v3), and `build_voxel_stage()` (spec.md §3 PointInstancer layer — one prototype cube
+  `Mesh` (not `UsdGeom.Cube`: Blender's USD import binds no material to Cube prims, so voxels came
+  out grey, #97) per element, all bound to one `VoxelMaterials/DisplayColor` UsdPreviewSurface that
+  reads `displayColor` through a `UsdPrimvarReader_float3`, one `voxelLOD` variant per `--size`, referencing the canonical USD without
   modifying it). Writes via `Usd.Stage.CreateNew(output_path)` + `GetRootLayer().Save()`, not
   `Stage.Export()`, because `Export()` flattens to the currently-selected variant and would
   discard the other LODs. `fill=True` interior detection is a pure voxel-grid exterior
