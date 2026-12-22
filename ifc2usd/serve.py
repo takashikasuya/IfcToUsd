@@ -92,7 +92,8 @@ def build_serve_directory(
     stage = Usd.Stage.Open(str(usd_path))
 
     glb_name = f"{usd_path.stem}.glb"
-    export_gltf(stage, str(workdir / glb_name))
+    # 部屋の形状（convert --include-spaces）は建物に重なって選択の邪魔になるので、ビューワーには出さない
+    export_gltf(stage, str(workdir / glb_name), include_spaces=False)
 
     assets = {"gltf": glb_name}
     elements = elements_from_stage(stage)

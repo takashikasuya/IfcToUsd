@@ -121,6 +121,7 @@ uv run python -m ifc2usd files/ToyodaLab.ifc  # モジュールとしても起�
 | `--y-up` | Y-UP軸で出力（既定はIFC標準のZ-UP） |
 | `--storey GLOBALID` | その IfcBuildingStorey に置かれた要素（下の IfcSpace に置かれた要素を含む）だけを出力 |
 | `--global-ids FILE` | FILE に列挙した要素（1 行 1 GlobalId。空行と `#` で始まる行は無視）とその集約の部品だけを出力 |
+| `--include-spaces` | `IfcSpace`（部屋）の形状も出力（既定では出さない。下記） |
 | `-v, --verbose` | 詳細ログを出力 |
 
 `--storey` と `--global-ids` は同時に指定できない。どちらも空間の階層（Site・Building・Storey）は保ち、
@@ -132,6 +133,22 @@ customData `ifcScope`（`{"storey": ...}` または `{"globalIds": [...]}`）に
 ```bash
 uv run ifc2usd convert files/ToyodaLab.ifc -o output/2f.usdc --storey 2O2Fr$t4X7Zf8NOew3FLOH
 uv run ifc2usd convert files/ToyodaLab.ifc -o output/selected.usdc --global-ids selected.txt
+```
+
+#### `--include-spaces` — 部屋（IfcSpace）の形状
+
+部屋の形状を `<Space>/spaceMesh` に書く。既定の出力は変わらない。
+
+- `purpose = guide`（既定の表示には出ない）。色は灰色、`displayOpacity` 0.3。GUID・class・Name は、今までどおり親の
+  Space の customData にある。
+- 建物の要素（`mesh` prim）とは名前を分けてあるので、`voxelize`・`--physics-roles`・`serve` は部屋を要素として扱わない。
+- `--storey` と併用すると、その階の部屋だけを出す。`--global-ids` とは併用できない（終了コード 2）。
+- 形状を持たない `IfcSpace` は、今までどおり空のグループになる。
+
+```bash
+uv run ifc2usd convert files/ToyodaLab.ifc -o output/rooms.usdc --include-spaces
+uv run ifc2usd export-gltf output/rooms.usdc -o output/rooms.glb              # 部屋を含む（半透明）
+uv run ifc2usd export-gltf output/rooms.usdc -o output/model.glb --no-spaces  # 部屋を省く
 ```
 
 #### `--physics-roles FILE` — USD Physics（衝突体と扉の関節）
@@ -198,6 +215,8 @@ uv run ifc2usd export-gltf output/model.usda -o output/model.glb
 ```
 
 各ノードの `extras` にGUID/class/nameを書き出すため、glTF側でもIFC要素との対応が追える。
+`convert --include-spaces` で作った USD では、部屋の形状も半透明のメッシュとして `extras.class: IfcSpace` のノードに付く。
+glTF には `purpose` が無く常に表示されるので、要らなければ `--no-spaces` で省く。
 
 ### `benchmark` — 性能計測
 

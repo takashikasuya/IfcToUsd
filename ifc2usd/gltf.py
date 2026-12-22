@@ -13,7 +13,7 @@ import numpy as np
 import trimesh
 from pxr import Usd, UsdGeom, UsdShade
 
-from .usd import MESH_PRIM_NAME, PBR_SHADER_NAME
+from .usd import MESH_PRIM_NAME, PBR_SHADER_NAME, SPACE_MESH_PRIM_NAME
 
 _DEFAULT_COLOR = (0.5, 0.5, 0.5)
 # usd.py の create_materials が実際に設定する既定値と揃える（非金属・完全拡散反射）。
@@ -88,7 +88,9 @@ def _mesh_material_properties(
     shader = _surface_shader(stage, mat_path) if mat_path else None
     if shader is None:
         r, g, b = _mesh_display_color(mesh)
-        return (r, g, b, 1.0, _DEFAULT_METALLIC, _DEFAULT_ROUGHNESS)
+        opacities = mesh.GetDisplayOpacityAttr().Get()  # spaceMesh（IfcSpace）だけが持つ
+        alpha = float(opacities[0]) if opacities else 1.0
+        return (r, g, b, alpha, _DEFAULT_METALLIC, _DEFAULT_ROUGHNESS)
 
     diffuse_input = shader.GetInput("diffuseColor")
     diffuse = diffuse_input.Get() if diffuse_input else None
@@ -141,12 +143,28 @@ def _mesh_to_trimesh(mesh_prim: Usd.Prim, stage: Usd.Stage) -> trimesh.Trimesh:
     return tri_mesh
 
 
-def _add_node(stage: Usd.Stage, prim: Usd.Prim, parent_node_name: str, scene: trimesh.Scene) -> None:
+def _add_node(
+    stage: Usd.Stage,
+    prim: Usd.Prim,
+    parent_node_name: str,
+    scene: trimesh.Scene,
+    include_spaces: bool,
+    parent_correction: np.ndarray,
+) -> None:
     node_name = prim.GetName()
-    local_matrix = _local_matrix(prim)
+    local_matrix = parent_correction @ _local_matrix(prim)
+    child_correction = np.eye(4)
     metadata = _node_metadata(prim)
 
     mesh_prim = stage.GetPrimAtPath(prim.GetPath().AppendChild(MESH_PRIM_NAME))
+    space_prim = stage.GetPrimAtPath(prim.GetPath().AppendChild(SPACE_MESH_PRIM_NAME))
+    if not mesh_prim.IsValid() and include_spaces and space_prim.IsValid():
+        # GUID・class を持つ Space のノード自身にメッシュを付ける（#96）。そのために spaceMesh の平行移動を
+        # ノードへ移し、子（部屋に置かれた要素）では打ち消して、ワールドの位置を変えない
+        mesh_prim = space_prim
+        offset = _local_matrix(space_prim)
+        local_matrix = local_matrix @ offset
+        child_correction = np.linalg.inv(offset)
     if mesh_prim.IsValid():
         tri_mesh = _mesh_to_trimesh(mesh_prim, stage)
         scene.add_geometry(
@@ -163,15 +181,19 @@ def _add_node(stage: Usd.Stage, prim: Usd.Prim, parent_node_name: str, scene: tr
         )
 
     for child in prim.GetChildren():
-        if child.GetName() == MESH_PRIM_NAME:
+        if child.GetName() in (MESH_PRIM_NAME, SPACE_MESH_PRIM_NAME):
             continue
-        _add_node(stage, child, node_name, scene)
+        _add_node(stage, child, node_name, scene, include_spaces, child_correction)
 
 
-def export_gltf(stage: Usd.Stage, output_path: str) -> str:
-    """USD ステージを glTF(GLB) へエクスポートし、書き出し先パスを返す。"""
+def export_gltf(stage: Usd.Stage, output_path: str, include_spaces: bool = True) -> str:
+    """USD ステージを glTF(GLB) へエクスポートし、書き出し先パスを返す。
+
+    ステージに IfcSpace の形状（``convert --include-spaces``）があれば、半透明のメッシュとして Space の
+    ノードに付ける。glTF には purpose が無く常に表示されるので、``include_spaces=False`` で省ける。
+    """
     scene = trimesh.Scene()
     root = stage.GetDefaultPrim()
-    _add_node(stage, root, scene.graph.base_frame, scene)
+    _add_node(stage, root, scene.graph.base_frame, scene, include_spaces, np.eye(4))
     scene.export(str(output_path))
     return str(output_path)

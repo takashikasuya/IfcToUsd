@@ -54,12 +54,20 @@ The `ifc2usd/` package is the deliverable. It is a clean-room refactor of `IFC_t
   existing `--y-up` limitation: the Y/Z swap is applied to local vertices before combining with
   the (un-swapped) rotation matrix, which is only correct for 0°/180° yaw — a pre-existing
   pipeline-wide quirk, not something this function introduces or fixes.
+  `get_space_shapes()` (#96, `convert --include-spaces`) yields IfcSpace as `GeometryData` in the same
+  local-coords + matrix form as `get_geometry()`, kept separate so spaces never become elements.
 - `usd.py` — USD stage construction. `build_stage()` walks the IFC spatial tree and calls
   `append_prim()` (Xform + optional mesh) for each node; `create_materials()` builds the
   `/Materials` scope up front so meshes can bind to them. `elements_from_stage()` reads a
   *converted* USD stage back out into `VoxelElement`s (world-space vertices, color, GUID/class)
   for `voxelize`/`serve` to consume, keyed on the same `GUID`/`class` customData + `mesh` child
   convention `append_prim()` writes.
+  With `--include-spaces`, `append_space_mesh()` writes room geometry to `<Space>/spaceMesh`
+  (`SPACE_MESH_PRIM_NAME`, purpose guide), deliberately not named `mesh`, so everything that looks for the
+  `mesh` child (voxelize, physics, scene.json) ignores rooms. The translate sits on `spaceMesh`, not on the
+  Space Xform: elements contained in a space are its children and carry world translates themselves.
+  `gltf.py` moves that translate to the Space node (so guid/class extras and mesh share a node) and cancels it
+  for the children; `serve` always exports with `include_spaces=False`.
 - `voxel.py` — surface/interior voxelization (`voxelize_mesh`, AABB-vs-grid-cell overlap on
   numpy arrays), self-implemented Morton (Z-order) encode/decode, `build_voxel_json()` (spec.md
   §2 JSON v3), and `build_voxel_stage()` (spec.md §3 PointInstancer layer — one prototype cube

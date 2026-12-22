@@ -20,6 +20,11 @@ logger = logging.getLogger(__name__)
 # ここを唯一の正本とする。
 MESH_PRIM_NAME = "mesh"
 
+# IfcSpace の形状を保持する子 prim の名前（`convert --include-spaces`、#96）。`MESH_PRIM_NAME` と分けることで、
+# "mesh" を探す側（elements_from_stage・physics・scene.json の色）は部屋を建物の要素として扱わない。
+SPACE_MESH_PRIM_NAME = "spaceMesh"
+SPACE_OPACITY = 0.3
+
 # マテリアル配下の UsdPreviewSurface シェーダ prim の名前。usd.py / gltf.py が共有する
 PBR_SHADER_NAME = "PBRShader"
 
@@ -87,9 +92,9 @@ def create_materials(stage, materials: dict) -> dict:
     return material_prims
 
 
-def create_mesh(stage, path: str, geometry, material_prims: dict) -> None:
+def create_mesh(stage, path: str, geometry, material_prims: dict, name: str = MESH_PRIM_NAME) -> UsdGeom.Mesh:
     """1 エレメント分のメッシュを USD 上に定義する。"""
-    mesh = UsdGeom.Mesh.Define(stage, f"{path}/{MESH_PRIM_NAME}")
+    mesh = UsdGeom.Mesh.Define(stage, f"{path}/{name}")
     mesh.CreatePointsAttr(geometry.vertices)
     mesh.CreateFaceVertexCountsAttr(geometry.faces)
     mesh.CreateFaceVertexIndicesAttr(geometry.indices)
@@ -108,6 +113,7 @@ def create_mesh(stage, path: str, geometry, material_prims: dict) -> None:
     if mat is not None:
         UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim())
         UsdShade.MaterialBindingAPI(mesh).Bind(mat, UsdShade.Tokens.preview)
+    return mesh
 
 
 def set_custom_data(stage, prim, props: dict) -> None:
@@ -127,6 +133,35 @@ def set_custom_data(stage, prim, props: dict) -> None:
         target.SetCustomDataByKey("Longitude", lon)
 
 
+def _rotated(geom_data):
+    """回転を頂点と法線に掛けた GeometryData と、残りの平行移動を返す。"""
+    from .ifc import decompose_transform  # 遅延 import で循環参照を避ける
+
+    rotation, offset = decompose_transform(geom_data.transform)
+    # 頂点と同じ回転を法線にも掛ける（掛けないと、回転した要素の法線が面とずれる。#95）
+    normals = np.asarray(geom_data.normals, dtype=float).reshape(-1, 3) @ rotation.T
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    normals = np.divide(normals, lengths, out=np.zeros_like(normals), where=lengths > 0)
+    world = geom_data._replace(
+        vertices=(np.asarray(geom_data.vertices) @ rotation.T).tolist(),
+        normals=[tuple(n) for n in normals.tolist()],
+    )
+    return world, offset
+
+
+def append_space_mesh(stage, space_path, geom_data) -> None:
+    """IfcSpace の形状を ``<Space>/spaceMesh`` に置く（#96）。
+
+    平行移動は Space ではなく spaceMesh に付ける。Space に付けると、その部屋に置かれた要素
+    （子 prim。それぞれがワールドの平行移動を持つ）まで動いてしまう。purpose は guide なので、既定の表示には出ない。
+    """
+    world, offset = _rotated(geom_data)
+    mesh = create_mesh(stage, str(space_path), world, {}, name=SPACE_MESH_PRIM_NAME)
+    mesh.CreateDisplayOpacityAttr([SPACE_OPACITY])
+    mesh.CreatePurposeAttr(UsdGeom.Tokens.guide)
+    UsdGeom.XformCommonAPI(mesh).SetTranslate(Gf.Vec3d(*offset))
+
+
 def append_prim(stage, props: dict, path: str, geometries: dict, material_prims: dict):
     """空間階層に Xform prim を追加し、対応するジオメトリがあればメッシュを配置する。"""
     prim = UsdGeom.Xform.Define(stage, path)
@@ -135,19 +170,7 @@ def append_prim(stage, props: dict, path: str, geometries: dict, material_prims:
 
     guid = props["GlobalId"]
     if guid in geometries:
-        from .ifc import decompose_transform  # 遅延 import で循環参照を避ける
-
-        geom_data = geometries[guid]
-        rotation, offset = decompose_transform(geom_data.transform)
-        # 頂点と同じ回転を法線にも掛ける（掛けないと、回転した要素の法線が面とずれる。#95）
-        normals = np.asarray(geom_data.normals, dtype=float).reshape(-1, 3) @ rotation.T
-        lengths = np.linalg.norm(normals, axis=1, keepdims=True)
-        normals = np.divide(normals, lengths, out=np.zeros_like(normals), where=lengths > 0)
-        world = geom_data._replace(
-            vertices=(np.asarray(geom_data.vertices) @ rotation.T).tolist(),
-            normals=[tuple(n) for n in normals.tolist()],
-        )
-
+        world, offset = _rotated(geometries[guid])
         UsdGeom.XformCommonAPI(prim).SetTranslate(Gf.Vec3d(*offset))
         Usd.ModelAPI(prim).SetKind(Kind.Tokens.component)
         create_mesh(stage, str(prim.GetPath()), world, material_prims)
@@ -163,6 +186,7 @@ def build_stage(
     scope_ids: set | None = None,
     scope_record: dict | None = None,
     physics=None,
+    spaces: dict | None = None,
 ) -> None:
     """geometries / materials から USD ステージを構築し、ファイルへ書き出す。
 
@@ -170,6 +194,7 @@ def build_stage(
     入る集約の親は、階層を保つための空のグループとして置く。``scope_record`` はルートの
     customData ``ifcScope`` に残す。``physics``（``physics.PhysicsRoles``）を渡すと役割表どおりに
     USD Physics を書き、customData ``physicsRoles`` に記録を残す。
+    ``spaces``（GlobalId → GeometryData）を渡すと、IfcSpace の形状を ``spaceMesh`` として置く（#96）。
     """
     stage = Usd.Stage.CreateInMemory()
     # IfcOpenShell はジオメトリを常にメートルへ正規化して返すため 1.0 が正しい
@@ -199,7 +224,10 @@ def build_stage(
         placed.add(props["GlobalId"])
         if props["GlobalId"] in geometries:
             mesh_paths[props["GlobalId"]] = f"{path}/{MESH_PRIM_NAME}"
-        return append_prim(stage, props, path, geometries, material_prims)
+        prim = append_prim(stage, props, path, geometries, material_prims)
+        if spaces and props["GlobalId"] in spaces:
+            append_space_mesh(stage, prim.GetPath(), spaces[props["GlobalId"]])
+        return prim
 
     def in_scope(entity) -> bool:
         return scope_ids is None or entity.GlobalId in scope_ids
@@ -235,7 +263,7 @@ def build_stage(
     for root in roots:
         proc_spatial(root, model_root, roots)
 
-    unplaced = sorted(set(geometries) - placed)
+    unplaced = sorted((set(geometries) | set(spaces or ())) - placed)
     if unplaced:
         logger.warning(
             "空間階層に配置されていない要素が %d 件あります（ジオメトリは出力されません）: %s",
