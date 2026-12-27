@@ -413,6 +413,7 @@ def get_properties(element) -> dict:
         ret.pop(key, None)
 
     addr = ret.pop("BuildingAddress", None)
-    if addr:
+    # AddressLines は OPTIONAL。無い・空のときは Address を書かない（ほかの属性から補わない）
+    if addr and addr.AddressLines:
         ret["Address"] = addr.AddressLines[0]
     return ret

@@ -88,6 +88,20 @@ def test_get_properties_flattens_building_address():
     assert "BuildingAddress" not in props
 
 
+@pytest.mark.parametrize("schema", ["IFC2X3", "IFC4"])
+def test_get_properties_omits_an_address_without_lines(schema):
+    model = ifcopenshell.file(schema=schema)
+    address = model.create_entity("IfcPostalAddress", Town="Tokyo")
+    building = model.create_entity(
+        "IfcBuilding", GlobalId=ifcopenshell.guid.new(), Name="B", BuildingAddress=address
+    )
+
+    props = get_properties(building)
+
+    assert "Address" not in props
+    assert "BuildingAddress" not in props
+
+
 def test_get_properties_reads_a_property_set():
     model = ifcopenshell.file(schema="IFC4")
     wall = model.create_entity("IfcWall", GlobalId=ifcopenshell.guid.new(), Name="W")
