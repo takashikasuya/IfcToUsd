@@ -177,6 +177,17 @@ def append_prim(stage, props: dict, path: str, geometries: dict, material_prims:
     return prim
 
 
+def _with_mesh(geometries: dict) -> dict:
+    """形状が空の要素を除く。要素は階層と属性だけになる（メッシュも衝突も付かない）。
+
+    開口が全体をくり抜いた壁（壁いっぱいの間仕切り扉など）は、IfcOpenShell が頂点 0 個で返す（#103）。
+    """
+    empty = {guid for guid, g in geometries.items() if not g.vertices or not g.indices}
+    for guid in sorted(empty):
+        logger.warning("形状が空の要素です（メッシュは出力されません）: %s", guid)
+    return {guid: g for guid, g in geometries.items() if guid not in empty} if empty else geometries
+
+
 def build_stage(
     ifc_file,
     geometries: dict,
@@ -196,6 +207,8 @@ def build_stage(
     USD Physics を書き、customData ``physicsRoles`` に記録を残す。
     ``spaces``（GlobalId → GeometryData）を渡すと、IfcSpace の形状を ``spaceMesh`` として置く（#96）。
     """
+    geometries = _with_mesh(geometries)
+    spaces = _with_mesh(spaces) if spaces else spaces
     stage = Usd.Stage.CreateInMemory()
     # IfcOpenShell はジオメトリを常にメートルへ正規化して返すため 1.0 が正しい
     UsdGeom.SetStageMetersPerUnit(stage, 1.0)
