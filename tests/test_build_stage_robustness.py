@@ -159,3 +159,39 @@ def test_single_site_and_building_keep_the_legacy_prim_names(tmp_path, ifc_class
     assert _prim_paths_with_class(stage, ifc_class) == [
         "/IFC_Model/Site" if ifc_class == "IfcSite" else "/IFC_Model/Site/Building"
     ]
+
+
+def test_a_wall_cut_away_by_its_opening_keeps_its_prim_without_a_mesh(tmp_path, caplog):
+    """壁いっぱいの開口で形状が空になる壁（#103）。落ちず、知らせて、メッシュも衝突も付けない。"""
+    import json
+
+    import ifcopenshell.api.feature
+
+    model, body, builder = _new_model()
+    project = model.by_type("IfcProject")[0]
+    storey = ifcopenshell.api.root.create_entity(model, ifc_class="IfcBuildingStorey", name="S")
+    ifcopenshell.api.aggregate.assign_object(model, products=[storey], relating_object=project)
+    kept = _add_wall(model, body, builder, "Kept", (0.0, 0.0, 0.0))
+    cut = _add_wall(model, body, builder, "Cut", (3.0, 0.0, 0.0))
+    ifcopenshell.api.spatial.assign_container(model, products=[kept, cut], relating_structure=storey)
+    opening = ifcopenshell.api.root.create_entity(model, ifc_class="IfcOpeningElement", name="All")
+    solid = builder.extrude(builder.rectangle(size=np.array([1.0, 1.0])), magnitude=1.0, position=np.array([3.0, 0.0, 0.0]))
+    ifcopenshell.api.geometry.assign_representation(
+        model, product=opening, representation=builder.get_representation(body, [solid])
+    )
+    ifcopenshell.api.feature.add_feature(model, feature=opening, element=cut)
+    ifc_path, roles, out = tmp_path / "cut.ifc", tmp_path / "roles.json", tmp_path / "cut.usda"
+    model.write(str(ifc_path))
+    elements = [{"globalId": w.GlobalId, "role": "static"} for w in (kept, cut)]
+    roles.write_text(json.dumps({"format": "physics-roles-v1", "elements": elements}), encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING):
+        convert(ifc_path, out, physics_roles=roles)
+
+    stage = Usd.Stage.Open(str(out))
+    prims = {p.GetCustomData().get("GUID"): p for p in stage.Traverse() if p.GetCustomData().get("GUID")}
+    assert prims[cut.GlobalId].GetCustomData()["Name"] == "Cut"
+    assert not prims[cut.GlobalId].GetChildren()
+    mesh = prims[kept.GlobalId].GetChildren()[0]
+    assert "PhysicsCollisionAPI" in mesh.GetAppliedSchemas()
+    assert cut.GlobalId in caplog.text and kept.GlobalId not in caplog.text
